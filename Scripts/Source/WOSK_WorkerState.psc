@@ -116,3 +116,76 @@ Int Function CurrentRank(Actor akWorker) global
     endIf
     return akWorker.GetFactionRank(stateFaction)
 EndFunction
+
+; Independent game-hour budgets. The caller supplies route geometry and policy;
+; this cycle knows no profession, location, speed calibration or arrival rule.
+; Negative optional estimates mean unavailable, never a deadline for gameplay.
+Float Function TravelHours(Float afDistance, Float afSpeed, Float afTimeScale) global
+    if afDistance < 0.0 || afSpeed <= 0.0 || afTimeScale <= 0.0
+        return -1.0
+    endIf
+    return afDistance / afSpeed * afTimeScale / 3600.0
+EndFunction
+
+Function RouteBegin(Actor akWorker, ObjectReference akOrigin, ObjectReference akDestination, ObjectReference akReturn, Float afWork, Float afOut, Float afBack) global
+    RouteClear(akWorker)
+    StorageUtil.SetFormValue(akWorker, "WOSK_RouteOrigin", akOrigin)
+    StorageUtil.SetFormValue(akWorker, "WOSK_RouteDestination", akDestination)
+    StorageUtil.SetFormValue(akWorker, "WOSK_RouteReturn", akReturn)
+    StorageUtil.SetFloatValue(akWorker, "WOSK_RouteWork", afWork)
+    StorageUtil.SetFloatValue(akWorker, "WOSK_RouteOut", afOut)
+    StorageUtil.SetFloatValue(akWorker, "WOSK_RouteBack", afBack)
+    StorageUtil.SetIntValue(akWorker, "WOSK_RouteClockVersion", 1)
+    RouteMark(akWorker, "TRAVELING_TO")
+EndFunction
+
+; Never restart a saved phase stamp on load or repeated observation.
+Function RouteMark(Actor akWorker, string asPhase) global
+    string stampKey = "WOSK_RouteStart_" + asPhase
+    if !StorageUtil.HasFloatValue(akWorker, stampKey)
+        StorageUtil.SetFloatValue(akWorker, stampKey, Utility.GetCurrentGameTime() * 24.0)
+        Debug.Trace("WOSK-TIME phase=" + asPhase + " gameHours=" + StorageUtil.GetFloatValue(akWorker, stampKey, -1.0) + " work=" + StorageUtil.GetFloatValue(akWorker, "WOSK_RouteWork", -1.0) + " out=" + StorageUtil.GetFloatValue(akWorker, "WOSK_RouteOut", -1.0) + " back=" + StorageUtil.GetFloatValue(akWorker, "WOSK_RouteBack", -1.0))
+    endIf
+EndFunction
+
+Float Function RouteHoursLeft(Actor akWorker, string asPhase) global
+    string budgetKey = "WOSK_RouteOut"
+    if asPhase == "WORKING"
+        budgetKey = "WOSK_RouteWork"
+    elseIf asPhase == "TRAVELING_BACK"
+        budgetKey = "WOSK_RouteBack"
+    elseIf asPhase != "TRAVELING_TO"
+        return -6.0
+    endIf
+    string stampKey = "WOSK_RouteStart_" + asPhase
+    Float budget = StorageUtil.GetFloatValue(akWorker, budgetKey, -1.0)
+    if budget < 0.0 || !StorageUtil.HasFloatValue(akWorker, stampKey)
+        return -6.0
+    endIf
+    Float elapsed = Utility.GetCurrentGameTime() * 24.0 - StorageUtil.GetFloatValue(akWorker, stampKey, -1.0)
+    if elapsed < 0.0
+        return -6.0
+    endIf
+    Float left = budget - elapsed
+    if left <= 0.0
+        return -5.0
+    endIf
+    return left
+EndFunction
+
+Function RouteClear(Actor akWorker) global
+    StorageUtil.UnsetIntValue(akWorker, "WOSK_RouteClockVersion")
+    StorageUtil.UnsetIntValue(akWorker, "WOSK_RouteFinishing")
+    StorageUtil.UnsetIntValue(akWorker, "WOSK_RouteDisplayMinute")
+    StorageUtil.UnsetStringValue(akWorker, "WOSK_RouteDisplayPhase")
+    StorageUtil.UnsetFloatValue(akWorker, "WOSK_RouteWork")
+    StorageUtil.UnsetFloatValue(akWorker, "WOSK_RouteOut")
+    StorageUtil.UnsetFloatValue(akWorker, "WOSK_RouteBack")
+    StorageUtil.UnsetFloatValue(akWorker, "WOSK_RouteStart_TRAVELING_TO")
+    StorageUtil.UnsetFloatValue(akWorker, "WOSK_RouteStart_WORKING")
+    StorageUtil.UnsetFloatValue(akWorker, "WOSK_RouteStart_TRAVELING_BACK")
+    StorageUtil.UnsetFloatValue(akWorker, "WOSK_RouteStart_AWAITING_PICKUP")
+    StorageUtil.UnsetFormValue(akWorker, "WOSK_RouteOrigin")
+    StorageUtil.UnsetFormValue(akWorker, "WOSK_RouteDestination")
+    StorageUtil.UnsetFormValue(akWorker, "WOSK_RouteReturn")
+EndFunction

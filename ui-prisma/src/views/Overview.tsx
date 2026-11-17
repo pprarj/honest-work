@@ -4,7 +4,8 @@
 // GNU General Public License, version 3. See the LICENSE file at the repository root.
 
 import type { HwHistoryPayload, HwInitPayload, HwWorkerRow } from "../prisma-bridge";
-import { capitalize, gold, groupJournal, stateLine, stateTone, statsFor, wordJournal } from "../model";
+import { capitalize, gold, groupJournal, stateLine, stateTone, tierName, wordJournal } from "../model";
+import { activeTask, ContractImage } from "../contract-media";
 import { LiveText } from "./LiveText";
 
 interface Props {
@@ -18,6 +19,7 @@ interface Props {
 // workers as a table.
 export function Overview({ config, workers, history, onOpenWorker }: Props) {
   const days = groupJournal(history);
+  const active = workers?.filter(w => !w.canIssue && stateTone(w.state) === "away") ?? [];
   return (
     <div className="hw-view">
       <section className="hw-figures">
@@ -30,7 +32,21 @@ export function Overview({ config, workers, history, onOpenWorker }: Props) {
         />
       </section>
 
-      <div className="hw-columns">
+      <div className="hw-columns hw-overview-columns">
+        {active.length > 0 && <div className="hw-active-contracts">
+          {active.map(worker => {
+            const assignment = activeTask(worker, workers ?? [], history, config.tasks);
+            return <article key={worker.slot} className="hw-card hw-active-contract">
+              {assignment && <ContractImage id={assignment.id} />}
+              <div>
+                <p className="hw-eyebrow">Active contract - {worker.name}</p>
+                <h2>{assignment?.label ?? "Contract under way"}</h2>
+                <p className="hw-state"><LiveText text={stateLine(worker)} /></p>
+                <button className="hw-worker-link" onClick={() => onOpenWorker(worker.slot)}>View worker</button>
+              </div>
+            </article>;
+          })}
+        </div>}
         <section className="hw-card">
           <h2 className="hw-card-title">Statement</h2>
           {!history && <p className="hw-muted">Waiting for the statement...</p>}
@@ -56,41 +72,18 @@ export function Overview({ config, workers, history, onOpenWorker }: Props) {
             </div>
           ))}
         </section>
-
         <section className="hw-card">
           <h2 className="hw-card-title">Workers</h2>
           {workers && workers.length === 0 && <p className="hw-muted">Nobody is hired yet.</p>}
           {workers && workers.length > 0 && (
-            <table className="hw-table">
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Profession</th>
-                  <th>Tier</th>
-                  <th>State</th>
-                  <th className="hw-num">Delivered</th>
-                </tr>
-              </thead>
-              <tbody>
-                {workers.map((w) => {
-                  const s = statsFor(history, w.slot);
-                  return (
-                    <tr key={w.slot} className="hw-table-link" onClick={() => onOpenWorker(w.slot)}>
-                      <td className="hw-strong">{w.name}</td>
-                      <td>{capitalize(w.profession)}</td>
-                      <td>{w.tier}</td>
-                      <td>
-                        <span className={`hw-state hw-tone-${stateTone(w.state)}`}>
-                          <span className="hw-dot" />
-                          <LiveText text={stateLine(w)} />
-                        </span>
-                      </td>
-                      <td className="hw-num">{s ? gold(s.valueDelivered) : "-"}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            <ul className="hw-overview-workers">
+              {workers.map(w => <li key={w.slot}>
+                <button className="hw-worker-link" onClick={() => onOpenWorker(w.slot)}>
+                  <span><strong>{w.name}</strong><small>{capitalize(w.profession)} - {tierName(w.tier)}</small></span>
+                  <span className={`hw-state hw-tone-${stateTone(w.state)}`}><span className="hw-dot" /><LiveText text={stateLine(w)} /></span>
+                </button>
+              </li>)}
+            </ul>
           )}
         </section>
       </div>

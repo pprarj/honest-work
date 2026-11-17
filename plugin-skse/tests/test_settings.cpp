@@ -433,8 +433,13 @@ namespace
 	}
 }
 
+int RunChopPermitTests();
+int RunPanelHostTests();
+
 int main()
 {
+    g_failed += RunChopPermitTests();
+    g_failed += RunPanelHostTests();
 	TestModifierRule();
 	TestTextEntry();
 	TestKeyTouch();

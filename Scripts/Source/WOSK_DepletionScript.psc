@@ -660,7 +660,7 @@ string Function PickSource(string asHold, string asResourceType, Float afRoll) g
         Int total = 0
         i = 0
         while i < n
-            if states[i] == pools[p]
+            if states[i] == pools[p] && remaining[i] > 0
                 total += remaining[i]
             endIf
             i += 1
@@ -671,7 +671,7 @@ string Function PickSource(string asHold, string asResourceType, Float afRoll) g
             string last = ""
             i = 0
             while i < n
-                if states[i] == pools[p]
+                if states[i] == pools[p] && remaining[i] > 0
                     cumulative += remaining[i]
                     last = ids[i]
                     if pick < cumulative as Float
@@ -685,6 +685,52 @@ string Function PickSource(string asHold, string asResourceType, Float afRoll) g
         p += 1
     endwhile
     return ""
+EndFunction
+
+; Remaining slots of the eligible pool, per source, never summed. The same
+; CONFIRMED -> SAFE priority as issuance; occupied only when that refusal can
+; be confirmed. Zero slots means no quote, not a nominal catalog fallback.
+Int[] Function QuoteSlots(string asHold, string asResourceType) global
+    Int[] bounds = new Int[2]
+    Int n = WOSK_Registry.CountHoldSources(asHold, asResourceType)
+    if n > 64
+        n = 64
+    endIf
+    Int best = 0
+    Int i = 0
+    while i < n
+        string sid = WOSK_Registry.GetHoldSourceId(asHold, asResourceType, i)
+        string srcState = SourceStateOf(asHold, sid, asResourceType)
+        Int left = RemainingVeins(asHold, sid, asResourceType)
+        Int priority = 0
+        if srcState == "CONFIRMED"
+            priority = 3
+        elseIf srcState == "SAFE"
+            priority = 2
+        elseIf srcState == "OCCUPIED"
+            priority = 1
+        endIf
+        if left > 0 && priority > 0
+            if priority > best
+                best = priority
+                bounds[0] = left
+                bounds[1] = left
+            elseIf priority == best
+                if left < bounds[0]
+                    bounds[0] = left
+                endIf
+                if left > bounds[1]
+                    bounds[1] = left
+                endIf
+            endIf
+        endIf
+        i += 1
+    endwhile
+    if best == 1 && RefusalReason(asHold, asResourceType) != "OCCUPIED"
+        bounds[0] = 0
+        bounds[1] = 0
+    endIf
+    return bounds
 EndFunction
 
 ; Fase 9, D137: same weighted pick but only over OCCUPIED sources. Called only
@@ -708,7 +754,7 @@ string Function PickOccupiedSource(string asHold, string asResourceType, Float a
     Int total = 0
     i = 0
     while i < n
-        if states[i] == "OCCUPIED"
+        if states[i] == "OCCUPIED" && remaining[i] > 0
             total += remaining[i]
         endIf
         i += 1
@@ -721,7 +767,7 @@ string Function PickOccupiedSource(string asHold, string asResourceType, Float a
     string last = ""
     i = 0
     while i < n
-        if states[i] == "OCCUPIED"
+        if states[i] == "OCCUPIED" && remaining[i] > 0
             cumulative += remaining[i]
             last = ids[i]
             if pick < cumulative as Float

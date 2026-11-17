@@ -179,6 +179,18 @@ export interface HwSourceRow {
   backInHours?: number;
 }
 
+export interface HwMiningQuoteRow {
+  taskId: string;
+  minSlots: number;
+  maxSlots: number;
+  unitsPerSlot: number;
+}
+export interface HwMiningQuotesPayload {
+  hold: string;
+  quotes: HwMiningQuoteRow[];
+}
+export const HW_MINING_QUOTES_EVENT = "hw:mining-quotes";
+
 export interface HwSourcesPayload {
   hold: string;
   sources: HwSourceRow[];
@@ -239,6 +251,7 @@ declare global {
     hwAssignGuard?: (argument: string) => void;
     hwWorkers?: (payload: HwWorkersPayload | null) => void;
     hwSources?: (payload: HwSourcesPayload | null) => void;
+    hwMiningQuotes?: (payload: HwMiningQuotesPayload | null) => void;
     hwHireCandidate?: (argument: string) => void;
     hwNote?: (argument: string) => void;
     hwIssueContract?: (argument: string) => void;
@@ -265,6 +278,7 @@ const REMEMBERED_EVENTS: ReadonlySet<string> = new Set([
   HW_FOLLOWERS_EVENT,
   HW_WORKERS_EVENT,
   HW_SOURCES_EVENT,
+  HW_MINING_QUOTES_EVENT,
   HW_HISTORY_EVENT,
 ]);
 const remembered = new Map<string, unknown>();
@@ -313,6 +327,10 @@ window.hwSources = (payload: HwSourcesPayload | null) => {
   deliver<HwSourcesPayload | null>(HW_SOURCES_EVENT, payload);
 };
 
+window.hwMiningQuotes = (payload: HwMiningQuotesPayload | null) => {
+  deliver<HwMiningQuotesPayload | null>(HW_MINING_QUOTES_EVENT, payload);
+};
+
 window.hwHistory = (payload: HwHistoryPayload | null) => {
   deliver<HwHistoryPayload | null>(HW_HISTORY_EVENT, payload);
 };
@@ -338,12 +356,12 @@ function callHost(
 ): void {
   const fn = window[fnName];
   if (typeof fn !== "function") {
-    // Not running inside Prisma UI (e.g. `npm run dev` in a plain
+    // Not running inside a panel host (e.g. `npm run dev` in a plain
     // browser) - log instead of throwing, matches PrismaUI-SKSE's own
     // confirmed real example (main.cpp's RegisterJSListener callback
     // pattern) tolerating a missing host the same way.
     // eslint-disable-next-line no-console
-    console.warn(`[honestwork] ${fnName} called outside Prisma UI host`, argument);
+    console.warn(`[honestwork] ${fnName} called outside panel host`, argument);
     return;
   }
   fn(JSON.stringify(argument));

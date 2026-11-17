@@ -32,6 +32,7 @@ namespace HonestWork::UI::PrismaPanel
 	// never stop the rest of the plugin, same
 	// tolerance the old SKSEMenuFramework::IsInstalled() check had.
 	void OnDataLoaded();
+	void OnLoadBoundary();
 
 	// D104 etapa 3: binds the WOSK_Panel natives (Scripts/Source/WOSK_Panel.psc)
 	// that feed and open the Recruit tab. Call from SKSEPluginLoad. Returns

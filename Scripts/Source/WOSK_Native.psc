@@ -18,3 +18,14 @@ Function SetLinkedRef(ObjectReference akRef, ObjectReference akTarget, Keyword a
 ; a decimal string). A death of anything else produces nothing.
 Function WatchEncounterThreat(Actor akThreat) global native
 Function UnwatchEncounterThreat(Actor akThreat) global native
+
+; Request returns only a ticket. Begin acknowledges a recorded grant and pins
+; the consumer until End, or cleanup + Ack after retirement. Tickets never reuse
+; IDs in one process. Stop requires the snapshot taken at entry, never a reread.
+Int Function RequestChopPermit(Actor akWorker, ObjectReference akBlock) global native
+Int Function CurrentChopPermit(Actor akWorker) global native
+Bool Function BeginChopApply(Int aiToken) global native
+Bool Function EndChopApply(Int aiToken) global native
+Int Function StopChopPermit(Actor akWorker, Int aiExpected) global native
+Function AckChopCleanup(Int aiToken) global native
+Bool Function ChopPermitActive(Actor akWorker, ObjectReference akBlock) global native

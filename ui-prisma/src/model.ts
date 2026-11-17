@@ -13,6 +13,42 @@
 
 import type { HwHistoryPayload, HwOutcome, HwSourceRow, HwTaskInfo, HwTierInfo, HwWorkerRow, HwWorkerStats } from "./prisma-bridge";
 
+export function firewoodQuoteMatches(quote: HwOutcome | null | undefined, slot: number, token: string): quote is HwOutcome {
+  return !!quote && quote.action.toLowerCase() === "firewoodquote" && quote.slot === slot &&
+    token !== "" && quote.arg.split("|")[4]?.toLowerCase() === token.toLowerCase();
+}
+
+export function firewoodRouteReady(quote: HwOutcome | null | undefined): boolean {
+  return !!quote && ["READY", "DEFERRED"].includes(quote.code.toUpperCase()) &&
+    Number.isFinite(quote.number) && quote.number > 0;
+}
+
+// Versioned fields ride the existing outcome string, without a native ABI change.
+export function readFirewoodTiming(arg: string | undefined): { work: number | null; out: number | null; back: number | null; destination: string } | null {
+  const parts = arg?.split("|") ?? [];
+  if (parts[parts.length - 1]?.toLowerCase() !== "work_route_v1") return null;
+  // The fixed prefix precedes a destination that can itself contain one separator.
+  // Read the three trailing fields from the end, then rejoin the destination.
+  const destination = parts.slice(6, -3);
+  if ((parts.length !== 10 && parts.length !== 11) || !parts[4] || !parts[5] ||
+      !destination[0] || (destination.length === 1 && /\.(esm|esp|esl)$/i.test(destination[0])) || (destination.length === 2 &&
+        (!/\.(esm|esp|esl)$/i.test(destination[0]) || !/^0x[0-9a-f]+$/i.test(destination[1])))) return null;
+  const hours = (field: string): number | null => {
+    if (!/^[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(field.trim())) return null;
+    const value = Number(field);
+    return Number.isFinite(value) && value > 0 && Number.isFinite(value * 60) ? value : null;
+  };
+  return { work: hours(parts[2]), out: hours(parts[1]), back: hours(parts[parts.length - 2]), destination: destination.join("|") };
+}
+
+export function firewoodTimingText(quote: Pick<HwOutcome, "arg"> | null | undefined): { work: string; travel: string } {
+  const timing = readFirewoodTiming(quote?.arg);
+  const minutes = (hours: number | null): string => hours === null ? "unavailable" : `~${Math.ceil(hours * 60)} game min`;
+  // F37E7 used parts[9] and parts[8]; qualified destinations shift both indices.
+  if (!timing) return { work: "unavailable", travel: "unavailable" };
+  return { work: minutes(timing.work), travel: `out ${minutes(timing.out)}; back ${minutes(timing.back)}` };
+}
+
 export function capitalize(text: string): string {
   return text ? text.charAt(0).toUpperCase() + text.slice(1).toLowerCase() : text;
 }
@@ -31,8 +67,15 @@ export function gold(n: number): string {
 // unresolvable task length), so it prints nothing rather than a zero.
 // Fase 28 conserto 1 (D238, V060): says what is left, in game hours ("~5 h left"),
 // where it used to say "back within the hour" / "back in 24 h".
+// Active Firewood sentinels come from Papyrus; they preserve the actual state
+// and keep an overdue or legacy contract selected when the panel opens again.
+export const ESTIMATE_EXCEEDED = -5;
+export const ESTIMATE_UNAVAILABLE = -6;
 export function hoursLeftText(hours: number): string {
-  if (hours < 0) return "";
+  if (hours === ESTIMATE_EXCEEDED) return "estimate exceeded";
+  if (hours === ESTIMATE_UNAVAILABLE) return "estimate unavailable";
+  // F37E7: zero is not five minutes. Missing/invalid values carry no countdown.
+  if (!Number.isFinite(hours) || hours <= 0) return "";
   // Fase 31 (V062): below an hour it counts game minutes, in steps of 5 ("~40 min left").
   if (hours < 1) return `~${Math.max(5, Math.round((hours * 60) / 5) * 5)} min left`;
   return `~${Math.round(hours)} h left`;
@@ -121,6 +164,8 @@ export function stateTone(state: string): StateTone {
     case "Setting out":
     case "Traveling out":
     case "At work":
+    case "Preparing to cut":
+    case "Finishing work":
     case "Returning":
       return "away";
     case "Injured":
@@ -141,6 +186,9 @@ export function isRetired(w: HwWorkerRow | undefined): boolean {
 }
 
 export function stateLine(w: HwWorkerRow): string {
+  // Travel is arrival-driven. A budget (including an expired one) is not an ETA.
+  if (["Setting out", "Traveling out", "Returning", "Preparing to cut", "Finishing work"].includes(w.state)) return w.state;
+  if (w.hoursLeft === ESTIMATE_EXCEEDED || w.hoursLeft === ESTIMATE_UNAVAILABLE) return w.state;
   const left = hoursLeftText(w.hoursLeft);
   return left ? `${w.state}, ${left}` : w.state;
 }
@@ -154,7 +202,8 @@ export type StartTab = { tab: "overview" | "worker" | "contracts"; slot: number 
 export function initialTabFor(rows: HwWorkerRow[] | null): StartTab {
   if (!rows || rows.length === 0) return { tab: "overview", slot: null };
   // -1 is "no number" (no contract); -2..-4 are the pickup codes of a finished
-  // contract, which the Worker tab is where the player collects.
+  // contract, which the Worker tab is where the player collects. -5/-6 keep
+  // active Firewood selected even without a valid countdown.
   const running = rows.find((w) => w.hoursLeft !== -1 && (w.hoursLeft >= 0 || w.hoursLeft <= PICKUP_READY));
   if (running) return { tab: "worker", slot: running.slot };
   const free = rows.find((w) => w.canIssue) ?? rows[0];
@@ -283,15 +332,54 @@ export function hoursFor(task: HwTaskInfo, tier: HwTierInfo | undefined): number
   return Math.max(1, Math.floor(task.hours * (tier?.durationMultiplier ?? 1) + WHOLE_HOURS_ROUNDING));
 }
 
-// Fase 35 etapa 13 (D322): firewood is back to fixed hours by the clock (the walk to the chopping block
-// is switched off in the data, for 1.2), so the page says "1 h" and no more "+ walk" (D320).
-export function durationText(task: HwTaskInfo, tier: HwTierInfo | undefined): string {
+// Firewood gets its route estimate from Papyrus; other work uses the task clock.
+export function durationText(task: HwTaskInfo, tier: HwTierInfo | undefined, quote?: Pick<HwOutcome, "number"> & Partial<Pick<HwOutcome, "arg">>): string {
+  if (task.id.toLowerCase() === "herb_common") {
+    return `${hoursText(hoursFor(task, tier))} work`;
+  }
+  if (task.id.toLowerCase() === "labor_firewood") {
+    // F37E7 fell back to quote.number (~total minutes). It is not a work duration.
+    return `${firewoodTimingText(quote?.arg === undefined ? null : { arg: quote.arg }).work} work`;
+  }
   return hoursText(hoursFor(task, tier));
 }
 
 export function batchRangeFor(task: HwTaskInfo, tier: HwTierInfo | undefined): [number, number] {
   const m = tier?.yieldMultiplier ?? 1;
   return [Math.floor(task.batchMin * m), Math.floor(task.batchMax * m)];
+}
+
+// Mirror reservation and charging with float32 operations. Bounds describe
+// individual eligible sources; adding their slots would quote an impossible lot.
+export function miningQuoteFor(task: HwTaskInfo, tier: HwTierInfo | undefined,
+  row: { minSlots: number; maxSlots: number; unitsPerSlot: number } | undefined):
+  { units: [number, number]; cost: [number, number] } | null {
+  if (!row || ![row.minSlots, row.maxSlots, row.unitsPerSlot].every(Number.isFinite) ||
+      row.minSlots <= 0 || row.maxSlots < row.minSlots || row.unitsPerSlot <= 0 ||
+      !Number.isInteger(row.minSlots) || !Number.isInteger(row.maxSlots)) return null;
+  const f = Math.fround;
+  const multiplier = tier?.yieldMultiplier ?? 1;
+  const maxQty = Math.max(1, Math.floor(f(f(task.batchMax) * f(multiplier))));
+  const needed = Math.ceil(f(f(maxQty) / f(row.unitsPerSlot)));
+  const capacity = (slots: number) => f(f(Math.min(slots, needed)) * f(row.unitsPerSlot));
+  const lowCap = capacity(row.minSlots);
+  const highCap = capacity(row.maxSlots);
+  const baseExpected = f(f(f(task.batchMin) + f(task.batchMax)) / f(2));
+  const cost = (cap: number) => contractCost(Math.min(baseExpected, cap), task.basePricePerUnit,
+    task.priceMultiplier ?? 1, task.ingredientCostPerUnit ?? 0);
+  return {
+    units: [Math.min(Math.floor(f(f(task.batchMin) * f(multiplier))), Math.floor(lowCap)),
+      Math.min(maxQty, Math.floor(highCap))],
+    cost: [cost(lowCap), cost(highCap)],
+  };
+}
+
+export function quoteCostText(range: [number, number], terms?: { rate: number; min: number }): string {
+  const total = (cost: number) => cost + (terms ? guardFeeFor(cost, terms) : 0);
+  const lo = total(range[0]);
+  const hi = total(range[1]);
+  const label = terms ? "With bodyguard" : "Contract";
+  return lo === hi ? `${label}: ~${gold(lo)} gold` : `${label}: ~${gold(lo)}-${gold(hi)} gold`;
 }
 
 // Fase 33 etapa 11 (G1, D295, no decimal in the game's money): a price in
@@ -638,7 +726,17 @@ export function isTradeId(text: string): boolean {
   return /^[a-z_]{1,32}$/.test(text);
 }
 
-// True when the task cannot be ordered because the hold has nothing for it.
+// A temporary new-order policy; saved contracts and their catalog stay readable.
+export function taskUnavailableInVersion(taskId: string): boolean {
+  return ["labor_building_materials", "labor_sawlog"].includes(taskId.toLowerCase());
+}
+
+// Geographic compatibility remains separate from the current version policy.
+export function regionalLaborAllowed(taskId: string, hold: string): boolean {
+  if (!["labor_building_materials", "labor_sawlog"].includes(taskId.toLowerCase())) return true;
+  return ["the pale", "hjaalmarch", "falkreath"].includes(hold.toLowerCase());
+}
+
 export function noSource(row: HwSourceRow | undefined): boolean {
   return reasonId(row) === "NONE";
 }
@@ -759,7 +857,7 @@ export function wordOutcome(o: HwOutcome, name: string): WordedOutcome {
         if (argUp === "CONTRACT") return say("Firewood is cut in town, at the nearest chopping block - no bodyguard needed.");
         return say(argUp === "COOK" ? "A cook works at home - no bodyguard goes with a meal." : "No bodyguard is free. Assign a follower from the Recruit tab, or wait for one to return.");
       case "NO_DESTINATION":
-        return say("The way to the source could not be found.");
+        return say(arg ? `The route could not be prepared (${arg}). No gold charged. Reopen Contracts for a fresh quote.` : "The way to the source could not be found.");
       case "NO_VALUE":
         return say("Nothing this work produces has a value in this game.");
       case "INGREDIENTS":
@@ -767,6 +865,9 @@ export function wordOutcome(o: HwOutcome, name: string): WordedOutcome {
       case "GOLD":
         return say(`Not enough gold: the contract costs ${gold(o.number)}, you carry ${gold(Number(arg) || 0)}.`);
     }
+  }
+  if (action === "route" && code === "FAILED") {
+    return say(`The firewood route failed (${arg}). No batch is ready. Release the worker to cancel.`);
   }
   if (action === "collect") {
     switch (code) {

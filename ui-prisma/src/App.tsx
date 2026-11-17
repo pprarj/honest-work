@@ -12,6 +12,8 @@ import {
   HW_OUTCOME_EVENT,
   HW_RECRUIT_EVENT,
   HW_SOURCES_EVENT,
+  HW_MINING_QUOTES_EVENT,
+  type HwMiningQuotesPayload,
   HW_WORKERS_EVENT,
   HostBridge,
   type HwFollowersPayload,
@@ -29,7 +31,7 @@ import { Overview } from "./views/Overview";
 import { WorkerView } from "./views/WorkerView";
 import { ContractsView } from "./views/ContractsView";
 import { RecruitView } from "./views/RecruitView";
-import { initialTabFor, parseGear, parseHouse, wordOutcome, withoutHiding, type GearInfo, type HouseInfo } from "./model";
+import { capitalize, initialTabFor, parseGear, parseHouse, tierName, wordOutcome, withoutHiding, type GearInfo, type HouseInfo } from "./model";
 
 // Fase 17 (D167): full-screen panel - workers in a fixed left column, tabs on
 // top. The page draws and captures clicks; every rule stays in Papyrus.
@@ -77,12 +79,14 @@ export default function App() {
   const [config, setConfig] = useState<HwInitPayload | null>(null);
   const [tab, setTab] = useState<Tab>("overview");
   const [selected, setSelected] = useState<number | null>(null);
+  const [contractsVisit, setContractsVisit] = useState(0);
   const [recruit, setRecruit] = useState<HwRecruitPayload | null>(null);
   // Fase 32 (D254): the spots whose Hire is in flight, off the list until Papyrus answers.
   const [hiding, setHiding] = useState<ReadonlySet<number>>(new Set());
   const [followers, setFollowers] = useState<HwFollowersPayload | null>(null);
   const [workers, setWorkers] = useState<HwWorkerRow[] | null>(null);
-  const [sources, setSources] = useState<HwSourcesPayload | null>(null);
+  const [sourcesByHold, setSourcesByHold] = useState<Record<string, HwSourcesPayload>>({});
+  const [quotesByHold, setQuotesByHold] = useState<Record<string, HwMiningQuotesPayload>>({});
   const [history, setHistory] = useState<HwHistoryPayload | null>(null);
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [gear, setGear] = useState<Record<number, GearInfo>>({});
@@ -123,14 +127,21 @@ export default function App() {
       setAnswer({ id: answerId.current, kind: "info", text: d.message });
     }
   });
-  useHostEvent<HwSourcesPayload | null>(HW_SOURCES_EVENT, setSources);
+  useHostEvent<HwSourcesPayload | null>(HW_SOURCES_EVENT, d => {
+    setSourcesByHold(previous => d ? { ...previous, [d.hold.toLowerCase()]: d } : {});
+  });
+  useHostEvent<HwMiningQuotesPayload | null>(HW_MINING_QUOTES_EVENT, d => {
+    setQuotesByHold(previous => d ? { ...previous, [d.hold.toLowerCase()]: d } : {});
+  });
   useHostEvent<HwHistoryPayload | null>(HW_HISTORY_EVENT, setHistory);
   useHostEvent<HwOutcome>(HW_OUTCOME_EVENT, (o) => {
     if (!o) return;
+    if ((o.action || "").toLowerCase() === "firewoodquote") return;
     // Fase 26 (D228): the worker's own dialogue ("I have a new job for you")
     // opens the panel on THAT worker and on the Contracts tab. It is a word to
     // the page, not an answer to an order: nothing is worded or shown.
     if ((o.action || "").toLowerCase() === "focus") {
+      setContractsVisit((visit) => visit + 1);
       openPending.current = false;
       setSelected(o.slot);
       setTab(((o.code || "").toUpperCase() === "CONTRACTS" ? "contracts" : "worker") as Tab);
@@ -161,7 +172,10 @@ export default function App() {
   // Only the recruiter's list (canHire) jumps to the tab - a hotkey opening
   // stays where the player is.
   useHostEvent<HwRecruitPayload | null>(HW_RECRUIT_EVENT, (d) => {
-    if (d === null) openPending.current = true;
+    if (d === null) {
+      openPending.current = true;
+      setContractsVisit((visit) => visit + 1);
+    }
     else if (d.canHire) openPending.current = false;
     // Any list from Papyrus is the truth: what was hidden for a Hire comes back if the list has it.
     setHiding(new Set());
@@ -229,6 +243,7 @@ export default function App() {
         HostBridge.closePanel();
         return;
       }
+      if ((e.target as HTMLElement | null)?.closest("input, select, textarea, [contenteditable='true']")) return;
       if (e.altKey || e.ctrlKey || e.metaKey) return;
       const n = Number(e.key);
       if (n >= 1 && n <= tabs.length) {
@@ -271,7 +286,7 @@ export default function App() {
         <header className="hw-header">
           <div className="hw-brand">
             <span className="hw-brand-title">Honest Work</span>
-            <span className="hw-brand-sub">Workers of Skyrim{sources?.hold ? ` - ${sources.hold} Hold` : ""}</span>
+            <span className="hw-brand-sub">Workers of Skyrim{worker?.hold ? ` - ${worker.hold} Hold` : ""}</span>
           </div>
           <nav className="hw-tabs" role="tablist">
             {tabs.map((t, i) => (
@@ -308,6 +323,19 @@ export default function App() {
           />
 
           <main className="hw-main">
+            <div className="hw-page-head">
+              <h1>{TAB_LABELS[tab]}</h1>
+              {(tab === "worker" || tab === "contracts") && <fieldset className="hw-worker-picker">
+                <legend>{tab === "contracts" ? "Assign to" : "Worker"}</legend>
+                {!workers?.length && <span className="hw-muted">No worker selected</span>}
+                <div className="hw-worker-options">
+                  {(workers ?? []).map(w => <label key={w.slot} className={`hw-worker-option${selected === w.slot ? " is-selected" : ""}`}>
+                    <input type="radio" name="hw-worker" value={w.slot} checked={selected === w.slot} onChange={() => setSelected(w.slot)} />
+                    <span>{w.name} - {capitalize(w.profession)} - {tierName(w.tier)}</span>
+                  </label>)}
+                </div>
+              </fieldset>}
+            </div>
             {answer && (
               <div className={`hw-answer is-${answer.kind}`} role="status" aria-live="polite">
                 <span className="hw-answer-mark" aria-hidden="true" />
@@ -337,7 +365,10 @@ export default function App() {
               />
             )}
             {config && tab === "contracts" && (
-              <ContractsView config={config} worker={worker} sources={sources} sendOrder={sendOrder} followers={followers} />
+              <ContractsView
+                key={`${contractsVisit}:${worker?.slot}:${worker?.profession}:${worker?.tier}:${worker?.canIssue}:${worker ? houses[worker.slot]?.current : ""}`}
+                config={config} worker={worker} sources={sourcesByHold[(worker?.hold || "Whiterun").toLowerCase()] ?? null} miningQuotes={quotesByHold[(worker?.hold || "Whiterun").toLowerCase()] ?? null} sendOrder={sendOrder} followers={followers}
+              />
             )}
             {config && tab === "recruit" && recruit && <RecruitView recruit={withoutHiding(recruit, hiding)} followers={followers} house={houses[-1]} onHire={hideCandidate} employed={workers ? workers.length : recruit.hired} sendOrder={sendOrder} />}
           </main>

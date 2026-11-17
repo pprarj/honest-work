@@ -69,3 +69,6 @@ Function SetHistory(string[] asJournal, Int aiJournalCount, Int[] aiSlots, Int[]
 ; message. asCode and asArg are ids, never sentences - the page words them
 ; (D127/D129). aiNumber is the gold charged or the units collected, else 0.
 Function SetOutcome(string asAction, Int aiSlot, string asCode, string asArg, Int aiNumber) global native
+
+; Source-pool bounds for mining quotes; existing native signatures stay stable.
+Function SetMiningQuoteList(string[] asTaskIds, Int[] aiMinSlots, Int[] aiMaxSlots, Float[] afUnitsPerSlot, string asHold, Int aiCount) global native

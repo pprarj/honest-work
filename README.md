@@ -17,6 +17,7 @@ Third-party files that are kept in this repository under their own terms:
 | File | Terms |
 |---|---|
 | `plugin-skse/extern/PrismaUI/PrismaUI_API.h` | Prisma UI License, shipped next to it (`LICENSE.md`). Copied unmodified. |
+| `plugin-skse/extern/MagelightUI/MagelightUI_API.h` | MIT, Copyright (c) 2026 Severause (`LICENSE.txt`). Unmodified API v4 header from MagelightUI v1.5.1, commit `9acebb2fa8422f6b0f9a2bc4b175349e91b2bd68`. |
 | `plugin-skse/extern/SKSEMenuFramework/SKSEMenuFramework.h` | LGPL-2.1, shipped next to it (`LICENSE`). Copied unmodified. |
 | `plugin-skse/extern/commonlibsse-ng` | CommonLibSSE-NG, GPL-3.0 with its own modding exceptions; a git submodule, not copied. |
 | `ui-prisma/public/FONTS-LICENSE.txt` | Cinzel and Source Sans 3, SIL Open Font License 1.1. |
@@ -25,7 +26,7 @@ Third-party files that are kept in this repository under their own terms:
 
 ```
 plugin-skse/     SKSE plugin source (C++, CommonLibSSE-NG): the panel bridge and the registry merge
-ui-prisma/       The operator panel (React, TypeScript, Vite) that Prisma UI draws
+ui-prisma/       The operator panel (React, TypeScript, Vite) for Prisma UI or Magelight UI
 Scripts/Source/  Papyrus source (.psc)
 ```
 
@@ -34,6 +35,8 @@ The plugin file (`HonestWork.esp`), its generated records, voice lines and JSON 
 ## Building
 
 See [DEVELOPMENT.md](DEVELOPMENT.md).
+
+The panel prefers Prisma UI. If Prisma is absent or cannot create its view, the same DLL uses Magelight UI 1.5.0 or newer (API v4, including UI-mode cancellation). Both layouts ship together. Neither host is bundled. Without a supported host the operator panel stays unavailable; the worker simulation and ledger continue.
 
 ## Contributing
 

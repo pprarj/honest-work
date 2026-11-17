@@ -65,6 +65,18 @@ namespace HonestWork::Core::DishPrice
 		return whole < 1.0f ? 1.0f : whole;
 	}
 
+	// Hearthfire purchases truncate both globals to Int before charging/delivering.
+	// Invalid configuration must refuse a Sawlog contract, never fall back to free logs.
+	inline float SawlogPurchaseReference(float a_cost, float a_amount)
+	{
+		if (!(a_cost >= 1.0f && a_cost < 2147483000.0f &&
+		      a_amount >= 1.0f && a_amount < 2147483000.0f)) {
+			return 0.0f;
+		}
+		return static_cast<float>(static_cast<int>(a_cost)) /
+		       static_cast<float>(static_cast<int>(a_amount));
+	}
+
 	// a_ingredients is already whole gold (WholeGold).
 	inline float Reference(float a_game, float a_ingredients, float a_margin, float a_belowContract,
 		float a_belowReference, float a_step, float a_batch, float a_multiplier)

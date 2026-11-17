@@ -8,7 +8,7 @@
 // Run: node --test tests/*.test.ts   (Node 22.18+ strips the types itself)
 import test from "node:test";
 import assert from "node:assert/strict";
-import { contractRange, durationText, guardFeeFor, guardedContractText } from "../src/model.ts";
+import { contractRange, durationText, firewoodQuoteMatches, firewoodRouteReady, guardFeeFor, guardedContractText } from "../src/model.ts";
 
 const terms = { rate: 0.25, min: 40 };
 const task = (over: Record<string, unknown> = {}) =>
@@ -50,6 +50,30 @@ test("GQ03 no terms, no price, or the firewood: no guarded line", () => {
   assert.equal(guardedContractText(task({ id: "labor_firewood" }), terms), "");
 });
 
-test("GQ04 the firewood says 1 h, with no walk", () => {
-  assert.equal(durationText(task({ id: "labor_firewood", hours: 1 }), undefined), "1 h");
+test("GQ04 firewood never presents a legacy total as work; other tasks keep their duration", () => {
+  const wood = task({ id: "LABOR_FIREWOOD", hours: 1 });
+  assert.equal(durationText(wood, undefined), "unavailable work");
+  assert.equal(durationText(wood, undefined, { number: 72 }), "unavailable work");
+  assert.equal(durationText(wood, undefined, { number: 93 }), "unavailable work");
+  assert.equal(durationText(wood, undefined, { number: 0 }), "unavailable work");
+  assert.equal(durationText(task({ hours: 6 }), undefined, { number: 93 }), "6 h");
+});
+
+test("GQ05 a reopening accepts its own response and rejects a late response from the previous opening", () => {
+  const quote = { action: "FirewoodQuote", slot: 1, code: "DEFERRED", arg: "7322|0.271|0.9|1.442|FW2|tundra_homestead|Skyrim.esm|0x000FE2AF|temporary_unavailable", number: 87 };
+  assert.equal(firewoodQuoteMatches(quote, 1, "fw2"), true);
+  assert.equal(firewoodQuoteMatches(quote, 1, "fw1"), false);
+  assert.equal(firewoodQuoteMatches(quote, 0, "fw2"), false);
+  assert.equal(firewoodQuoteMatches({ ...quote, action: "issue" }, 1, "fw2"), false);
+  assert.equal(firewoodQuoteMatches(null, 1, "fw2"), false);
+});
+
+test("GQ06 a valid deferred route can issue while resource units and route validity remain independent", () => {
+  const quote = { action: "firewoodquote", slot: 1, code: "DEFERRED", arg: "", number: 87 };
+  assert.equal(firewoodRouteReady(quote), true);
+  assert.equal(firewoodRouteReady({ ...quote, code: "READY" }), true);
+  assert.equal(firewoodRouteReady({ ...quote, code: "NO_SELECTION" }), false);
+  assert.equal(firewoodRouteReady({ ...quote, code: "UNAVAILABLE" }), false);
+  assert.equal(firewoodRouteReady({ ...quote, number: 0 }), false);
+  assert.equal(firewoodRouteReady(null), false);
 });

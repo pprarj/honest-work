@@ -138,6 +138,9 @@ export function RecruitView({ recruit, followers, employed, house, sendOrder, on
   const full = hired >= recruit.cap;
   // D184: only the panel the Hiring Agent opened can hire.
   const canHire = recruit.canHire === true;
+  const [filter, setFilter] = useState("");
+  const professions = [...new Set(recruit.candidates.map(c => c.profession.toLowerCase()))].sort();
+  const candidates = recruit.candidates.filter(c => filter === "" || sameId(c.profession, filter));
   return (
     <div className="hw-view">
       <section className="hw-hero hw-hero-compact">
@@ -200,26 +203,30 @@ export function RecruitView({ recruit, followers, employed, house, sendOrder, on
         </div>
       )}
 
-      <div className="hw-cards">
-        {recruit.candidates.map((c) => (
-          <article key={c.spot} className={blockedText(c) ? "hw-card hw-candidate is-blocked" : "hw-card hw-candidate"}>
-            <div className="hw-candidate-head">
-              <span className="hw-band-node">{TIER_NUMERALS[tierRank(c.tier)] ?? "?"}</span>
-              <span className="hw-eyebrow">
-                {capitalize(c.profession)} - {tierName(c.tier)}
-              </span>
+      <section className="hw-card hw-recruit-sheet">
+        <div className="hw-card-head">
+          <h2 className="hw-card-title">{candidates.length} candidates</h2>
+          <fieldset className="hw-worker-picker">
+            <legend>Profession</legend>
+            <div className="hw-worker-options">
+              {["", ...professions].map(p => <label key={p} className={`hw-worker-option${filter === p ? " is-selected" : ""}`}>
+                <input type="radio" name="hw-recruit-profession" value={p} checked={filter === p} onChange={() => setFilter(p)} />
+                <span>{p === "" ? "All" : capitalize(p)}</span>
+              </label>)}
             </div>
-            <h2 className="hw-candidate-name">{c.name}</h2>
-            <span className="hw-muted">{c.place ? `Waiting at ${c.place}` : "Waiting nearby"}</span>
-            {blockedText(c) && <p className="hw-candidate-block">{blockedText(c)}</p>}
-            <div className="hw-candidate-foot">
-              <span className="hw-price">
-                {gold(c.price)} <span className="hw-muted">gold</span>
-              </span>
-              {/* Fase 26: the card of a panel the recruiter did not open has no Hire at all. */}
-              {canHire && (
+          </fieldset>
+        </div>
+        <div className="hw-table-scroll" tabIndex={0} role="region" aria-label="Candidates">
+        <table className="hw-table hw-candidate-table">
+          <thead><tr><th scope="col">Name</th><th scope="col">Profession</th><th scope="col">Tier</th><th scope="col">Waiting at</th><th scope="col" className="hw-num">Hiring fee</th>{canHire && <th scope="col" className="hw-num">Action</th>}</tr></thead>
+          <tbody>{candidates.map(c => <tr key={c.spot}>
+            <th scope="row">{c.name}{blockedText(c) && <small className="hw-candidate-block">{blockedText(c)}</small>}</th>
+            <td>{capitalize(c.profession)}</td><td>{tierName(c.tier)}</td><td>{c.place || "Nearby"}</td>
+            <td className="hw-num">{gold(c.price)} gold</td>
+            {canHire && <td className="hw-num">
                 <button
                   className="hw-button is-primary"
+                  aria-label={`Hire ${c.name}`}
                   disabled={full || !!blockedText(c)}
                   title={blockedText(c) || (full ? "No place free in this hold" : undefined)}
                   onClick={() => {
@@ -230,11 +237,12 @@ export function RecruitView({ recruit, followers, employed, house, sendOrder, on
                 >
                   Hire
                 </button>
-              )}
-            </div>
-          </article>
-        ))}
-      </div>
+            </td>}
+          </tr>)}</tbody>
+        </table>
+        {candidates.length === 0 && recruit.candidates.length > 0 && <p className="hw-muted">No candidates match this profession.</p>}
+        </div>
+      </section>
 
       {followers && <FollowersSection followers={followers} full={full} sendOrder={sendOrder} />}
     </div>

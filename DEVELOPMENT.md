@@ -39,7 +39,9 @@ node --test tests/*.test.ts
 npm run build
 ```
 
-`npm run build` writes `ui-prisma/dist/`. Prisma UI loads a plain local `index.html`, so a release carries that folder as `Data/PrismaUI/views/HonestWork-Panel/`.
+`npm run build` writes `ui-prisma/dist/`. Both hosts load the same local `index.html` and relative assets. A release carries identical copies of the output as `Data/PrismaUI/views/HonestWork-Panel/` and `Data/Magelight/HonestWork/views/`. Include fonts, images and their licences in each copy. The DLL derives the absolute Magelight HTML path from the game executable; no manifest mod or Lodestone backend is required.
+
+`PanelHost` selects Prisma first, falling back only when its API is absent or view creation fails. Magelight requests API v4 with a 1.5.0 host minimum and checks UI-mode cancellation. Its JS callbacks copy messages and use `PostGameTask`; game-thread events handle asynchronous focus refusal, mode exits and reloads. Pending focus requests are cancelled on close. The native tests inject both host interfaces without loading either framework; actual focus, menus and control restoration still require an in-game test.
 
 ## Papyrus
 

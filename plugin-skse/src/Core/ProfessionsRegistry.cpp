@@ -987,6 +987,21 @@ namespace HonestWork::Core::ProfessionsRegistry
 	static float TaskGameValueLocked(std::string_view a_profession, std::int32_t a_taskIndex, std::string_view a_taskId)
 	{
 		const json* outputs = Child(Task(a_profession, a_taskIndex), "outputs");
+		if (ToLower(a_profession) == "laborer" && ToLower(a_taskId) == "labor_sawlog") {
+			auto* handler = RE::TESDataHandler::GetSingleton();
+			// TODO-VERIFY: HearthFires.esm GLOB 009569/00956A and MISC 00300E,
+			// read from the shipped master; runtime overrides are read on each quote.
+			const auto* cost = handler ? handler->LookupForm<RE::TESGlobal>(0x009569, "HearthFires.esm") : nullptr;
+			const auto* amount = handler ? handler->LookupForm<RE::TESGlobal>(0x00956A, "HearthFires.esm") : nullptr;
+			const json* form = outputs && outputs->is_array() && outputs->size() == 1 ? Child(&(*outputs)[0], "form") : nullptr;
+			RE::TESForm* output = form && form->is_string() ? ResolveFormRef(form->get<std::string>()) : nullptr;
+			RE::TESForm* logs = ResolveFormRef("HearthFires.esm|0x00300E");
+			const float weight = form ? AsFloat(Child(&(*outputs)[0], "weight"), 0.0f) : 0.0f;
+			if (!cost || !amount || !logs || output != logs || weight <= 0.0f) {
+				return 0.0f;
+			}
+			return DishPrice::SawlogPurchaseReference(cost->value, amount->value);
+		}
 		if (!outputs || !outputs->is_array()) {
 			return 0.0f;
 		}

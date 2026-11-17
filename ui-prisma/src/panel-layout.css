@@ -1,0 +1,147 @@
+/* Copyright (C) 2026 Awrawra
+ * SPDX-License-Identifier: GPL-3.0-only
+ * This file is part of Honest Work - Workers of Skyrim, free software under the
+ * GNU General Public License, version 3. See the LICENSE file at the repository root.
+ */
+
+/* The previous sidebar layout remains in style.css for compatibility. The
+ * current panel uses a shared page header and the host's worker selection. */
+:root { --radius: 0; --tracking-title: 0; --tracking-eyebrow: .09em; color-scheme: dark; }
+:root[data-theme="parchment"] { color-scheme: light; }
+.hw-screen { background: var(--bg); }
+.hw-frame { max-width: 100rem; padding: 0 2.5rem; }
+.hw-header { min-height: 4.8rem; align-items: center; gap: 2rem; padding: .7rem 0; }
+.hw-brand { width: auto; flex: 1; gap: .25rem; }
+.hw-brand-title { color: var(--text); font-size: 1.6rem; }
+.hw-brand-sub { font-size: .8rem; color: var(--text-dim); }
+.hw-tabs { flex: none; gap: 1.3rem; }
+.hw-tab { font-family: var(--font-text); text-transform: none; letter-spacing: 0; font-weight: 400; padding: .6rem 0; }
+.hw-tab-key { font-size: .65rem; opacity: .7; }
+.hw-close { font-family: var(--font-text); text-transform: none; letter-spacing: 0; font-size: .9rem; padding-right: 0; }
+.hw-body { display: block; padding-top: 0; overflow: hidden; }
+.hw-side { display: none; }
+.hw-main { height: 100%; padding: 1.7rem 0 2rem; }
+.hw-page-head { display: flex; flex-wrap: wrap; gap: 1rem 2rem; align-items: center; justify-content: space-between; margin-bottom: 1.3rem; }
+.hw-page-head h1 { font: 600 2.65rem/1.1 var(--font-title); margin: 0; }
+.hw-worker-picker { flex: 0 1 42rem; min-width: 0; max-width: 100%; margin: 0; padding: 0; border: 0; color: var(--text-dim); font-size: .9rem; }
+.hw-worker-picker legend { padding: 0; margin-bottom: .45rem; }
+.hw-worker-options { display: flex; flex-wrap: wrap; gap: .5rem; }
+.hw-worker-option { display: flex; flex: 1 1 12rem; align-items: flex-start; gap: .6rem; min-width: 0; padding: .5rem .65rem; color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); cursor: pointer; }
+.hw-worker-option.is-selected { border-color: var(--accent); }
+.hw-worker-option input { flex: 0 0 auto; margin: .2rem 0 0; accent-color: var(--accent); }
+.hw-worker-option span { overflow-wrap: anywhere; }
+:is(button,select,input):focus-visible, .hw-table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.hw-view { gap: 1.25rem; }
+.hw-card { padding: 1.6rem; border: 1px solid var(--line-strong); border-radius: 0; box-shadow: none; }
+.hw-card-title { font-size: 1.4rem; letter-spacing: 0; }
+.hw-columns { grid-template-columns: minmax(0,1.45fr) minmax(0,1fr); gap: 1.25rem; align-items: start; }
+.hw-figures { background: var(--surface); border: 1px solid var(--line-strong); gap: 0; }
+.hw-figure { border: 0; padding: 1rem 1.6rem; background: transparent; }
+.hw-figure + .hw-figure { border-left: 1px solid var(--line-strong); }
+.hw-figure-value { font-size: 2.6rem; color: var(--accent); }
+.hw-figure-label { font-size: .9rem; text-transform: none; letter-spacing: 0; }
+.hw-figure-unit { font-size: .8rem; }
+.hw-overview-columns { align-items: stretch; }
+.hw-active-contracts { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,18rem),1fr)); gap: 1.25rem; }
+.hw-overview-workers { padding: 0; margin: 0; list-style: none; }
+.hw-overview-workers li { border-top: 1px solid var(--line-strong); }
+.hw-worker-link { background: transparent; border: 0; padding: .8rem 0; cursor: pointer; text-align: left; color: inherit; }
+.hw-overview-workers .hw-worker-link { width: 100%; display: flex; justify-content: space-between; gap: 1rem; align-items: center; }
+.hw-worker-link small { display: block; color: var(--text-dim); margin-top: .3rem; font-size: .85rem; }
+.hw-worker-link:hover { color: var(--accent); }
+.hw-contract-image { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -2; }
+.hw-active-contract, .hw-contract-picture, .hw-node { position: relative; isolation: isolate; overflow: hidden; }
+.hw-active-contract { display: flex; align-items: end; min-height: 12rem; color: #fff0d7; background: #2f2c24; }
+.hw-active-contract > div { min-width: 0; width: 100%; overflow-wrap: anywhere; }
+.hw-active-contract::before, .hw-contract-picture::before, .hw-node::before { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(0deg,#16120df2,#16120d28); pointer-events: none; }
+.hw-active-contract .hw-eyebrow, .hw-contract-picture .hw-eyebrow { color: #fff0d7; }
+.hw-active-contract h2 { font: 600 1.9rem/1.2 var(--font-title); margin: .5rem 0; }
+.hw-active-contract p { margin: .25rem 0; }
+.hw-active-contract .hw-state { display: block; margin-bottom: .6rem; }
+.hw-active-contract .hw-live-text { white-space: normal; }
+.hw-active-contract .hw-worker-link { text-decoration: underline; text-underline-offset: .2rem; }
+.hw-contract-layout { display: flex; flex-direction: column; gap: 1.2rem; }
+.hw-contract-feature { order: 0; display: grid; grid-template-columns: minmax(0,1.75fr) minmax(21rem,1fr); border: 1px solid var(--line-strong); }
+.hw-contract-picture { display: flex; align-items: end; padding: 2.5rem; min-height: 24rem; color: #fff0d7; background: #2f2c24; }
+.hw-contract-picture .hw-detail-title { color: inherit; font-size: clamp(2rem,4.3vw,4.7rem); line-height: 1.04; margin: .2rem 0 0; overflow-wrap: anywhere; }
+.hw-detail { padding: 1.7rem; background: var(--surface); min-width: 0; }
+.hw-detail h3 { font-size: 1rem; margin: 0 0 .7rem; }
+.hw-detail > .hw-eyebrow { display: block; margin-bottom: .8rem; }
+.hw-contract-time { display: flex; align-items: baseline; flex-wrap: wrap; gap: .35rem .7rem; }
+.hw-contract-time strong { font: 600 clamp(1.7rem,2.6vw,3.1rem)/1.15 var(--font-title); color: var(--accent); overflow-wrap: anywhere; }
+.hw-contract-time span { font-size: 1.15rem; color: var(--text-dim); white-space: nowrap; }
+.hw-clock-note { font-size: .85rem; margin: .3rem 0 1.1rem; }
+.hw-detail-figures { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: .6rem; padding: .8rem 0; margin: 0 0 1rem; border-block: 1px solid var(--line-strong); }
+.hw-detail-figures .hw-figure-cell { padding: 0; border: 0; min-width: 0; display: flex; flex-direction: column-reverse; justify-content: end; gap: .25rem; }
+.hw-detail-figures .hw-figure-value { font: 600 1.2rem/1.2 var(--font-text); overflow-wrap: anywhere; }
+.hw-detail-figures .hw-figure-label { color: var(--text-dim); font-size: .8rem; }
+.hw-contract-choices { order: 1; padding: 0; border: 0; background: transparent; }
+.hw-contract-choices > .hw-card-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.hw-bands { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: .8rem; padding: 0; margin: 0; }
+.hw-bands::before { content: none; }
+.hw-band { background: var(--surface); border: 1px solid var(--line-strong); border-top: 2px solid var(--line-strong); padding: .7rem; opacity: 1; min-width: 0; }
+.hw-bands > .hw-band + .hw-band { margin-top: 0; }
+.hw-band:has(.is-selected) { border-top-color: var(--accent); }
+.hw-band-head { display: flex; flex-wrap: wrap; align-content: start; min-height: 4.25rem; gap: .3rem .5rem; margin: 0 0 .6rem; }
+.hw-band-head .hw-band-node { width: auto; height: auto; border: 0; background: none; font-size: 1rem; color: var(--accent); }
+.hw-band-name { font: 600 1rem var(--font-title); }
+.hw-band-state { font-size: .75rem; flex-basis: 100%; margin-left: 0; }
+.hw-band-tasks { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-content: start; gap: .5rem; margin: 0; }
+.hw-band-tasks > :only-child { grid-column: 1 / -1; }
+.hw-node { padding: .7rem .5rem; min-height: 6rem; min-width: 0; display: flex; flex-direction: column; justify-content: end; text-align: left; border: 1px solid var(--line-strong); background: #2f2c24; color: #fff0d7; border-radius: .2rem; }
+.hw-node.is-locked { opacity: 1; }
+.hw-node.is-selected { border-color: var(--accent); box-shadow: inset 0 -3px var(--accent); }
+.hw-node-name { font: 600 .95rem/1.18 var(--font-text); color: inherit; }
+.hw-node-meta { display: block; font-size: .75rem; margin-top: .3rem; }
+.hw-node-hours { color: #fff0d7; display: block; }
+.hw-node .hw-tag { margin-top: .3rem; font-size: .7rem; background: #15130dcc; color: #fff0d7; }
+.hw-node-hint { color: #fff0d7; font-size: .72rem; }
+.hw-contract-feature .hw-price-help { font-size: .8rem; margin-block: .8rem; color: var(--text-dim); }
+.hw-price-help summary { cursor: pointer; }
+.hw-detail-line { overflow-wrap: anywhere; }
+.hw-view:has(.hw-contract-layout) > .hw-hero { padding: 0; border: 0; background: none; }
+.hw-view:has(.hw-contract-layout) > .hw-hero .hw-hero-name, .hw-view:has(.hw-contract-layout) > .hw-hero .hw-hero-figures { display: none; }
+.hw-view-worker { display: grid; grid-template-columns: minmax(0,1.45fr) minmax(0,1fr); align-items: start; }
+.hw-view-worker > .hw-hero { grid-column: 1; padding: 1.6rem; background: var(--surface); border: 1px solid var(--line-strong); flex-direction: column; align-items: flex-start; min-width: 0; gap: 1rem; }
+.hw-view-worker > .hw-hero .hw-hero-id { width: 100%; overflow-wrap: anywhere; }
+.hw-view-worker > .hw-hero .hw-small-figure { align-items: flex-start; min-width: 0; text-align: left; }
+.hw-view-worker > .hw-hero :is(.hw-small-value,.hw-small-label) { max-width: 100%; overflow-wrap: anywhere; }
+.hw-view-worker .hw-hero-name { font-size: 1.8rem; }
+.hw-view-worker .hw-hero-figures { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 1rem; width: 100%; }
+.hw-view-worker .hw-small-value { font-size: 1.3rem; }
+.hw-view-worker > .hw-card { grid-column: 1; }
+.hw-view-worker > .hw-columns-wide { display: contents; }
+.hw-view-worker > .hw-columns-wide > .hw-card { grid-column: 1; min-width: 0; overflow-x: auto; }
+.hw-view-worker > .hw-columns-wide > .hw-orders { grid-column: 2; grid-row: 1 / span 4; }
+.hw-ladder { gap: .5rem; }
+.hw-rung { min-width: 0; }
+.hw-rung-name { font-size: .85rem; }
+.hw-rung-req { font-size: .75rem; }
+.hw-order { border-top: 1px solid var(--line-strong); padding-block: .8rem; }
+.hw-button { border-radius: .2rem; text-transform: none; letter-spacing: 0; font-family: var(--font-text); }
+.hw-table-scroll { overflow-x: auto; }
+.hw-candidate-table { min-width: 42rem; }
+.hw-candidate-table :is(th,td) { padding: .65rem .8rem; vertical-align: middle; }
+.hw-candidate-table tbody tr:nth-child(even) { background: var(--tint); }
+.hw-candidate-table th[scope="row"] { text-align: left; }
+.hw-candidate-block { display: block; font-size: .8rem; margin-top: .25rem; }
+.hw-recruit-sheet .hw-card-head { align-items: center; flex-wrap: wrap; gap: 1rem; }
+.hw-view:has(.hw-recruit-sheet) > .hw-hero .hw-hero-name { display: none; }
+.hw-view:has(.hw-recruit-sheet) > .hw-hero { border: 0; background: transparent; padding: 0; }
+
+@media (max-width: 1050px) {
+  .hw-frame { padding-inline: 1.2rem; }
+  .hw-header { flex-wrap: wrap; gap: .6rem 1.3rem; }
+  .hw-tabs { order: 2; flex-basis: 100%; }
+  .hw-contract-feature { grid-template-columns: minmax(0,1.3fr) minmax(20rem,1fr); }
+  .hw-bands { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 740px) {
+  .hw-columns, .hw-contract-feature, .hw-view-worker { grid-template-columns: minmax(0,1fr); }
+  .hw-contract-picture { min-height: 15rem; }
+  .hw-view-worker > .hw-columns-wide > .hw-orders { grid-column: 1; grid-row: auto; }
+  .hw-page-head h1 { font-size: 2rem; }
+  .hw-worker-picker { flex-basis: 100%; }
+  .hw-figures { grid-template-columns: 1fr; }
+  .hw-figure + .hw-figure { border-left: 0; border-top: 1px solid var(--line-strong); }
+}

@@ -7,11 +7,10 @@ cmake_minimum_required(VERSION 3.21)
 # Build layout: CommonLibSSE-NG as a git submodule, the vcpkg toolchain, Visual
 # Studio 2022 and the x64-windows-static-md triplet.
 #
-# This DLL is UI-ONLY: there is no engine/logic split and no hooking (no
-# safetyhook dependency). Every game rule lives in Papyrus (Scripts/Source).
+# Gameplay rules live in Papyrus (Scripts/Source). The DLL also provides the
+# worker natives and a runtime-specific guard for the woodcutting package.
 # The C++ test targets cover the DLL's own pure rules: the TOML round trip, the
-# hotkey modifiers and the dish price. This plugin's only job is to draw the
-# Prisma UI screens (D079) and send a Mod Event (Core::ModEventBridge).
+# hotkey modifiers and the dish price.
 # ---------------------------------------------------------------------------
 
 project(
@@ -56,6 +55,7 @@ find_package(toml11 CONFIG REQUIRED)
 # D078). General-purpose library, not a CommonLibSSE-NG API,
 # so it is not looked up in the CommonLibSSE-NG headers.
 find_package(nlohmann_json CONFIG REQUIRED)
+find_package(spdlog CONFIG REQUIRED)
 
 # add_commonlibsse_plugin creates the DLL target, wires up CommonLibSSE
 # linkage, and auto-generates the SKSE version boilerplate. Output file will
@@ -68,6 +68,8 @@ add_commonlibsse_plugin(
         src/PluginDeclaration.cpp
         src/Core/Log.cpp
         src/Core/AppConfig.cpp
+        src/Core/ChopSandboxGuard.cpp
+        src/Core/ChopPermit.cpp
         src/Core/ConfigFile.cpp
         src/Core/Settings.cpp
         src/Core/ModEventBridge.cpp
@@ -75,6 +77,7 @@ add_commonlibsse_plugin(
         src/Core/TestChannel.cpp
         src/Core/WorkerNatives.cpp
         src/UI/PrismaPanel.cpp
+        src/UI/PanelHost.cpp
         src/UI/SettingsPage.cpp
 )
 
@@ -85,6 +88,7 @@ add_commonlibsse_plugin(
 # SKSEMenuFramework.h uses - no import .lib, no new build dependency.
 target_include_directories(${PROJECT_NAME} PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/extern/PrismaUI"
+    "${CMAKE_CURRENT_SOURCE_DIR}/extern/MagelightUI"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
 
@@ -184,12 +188,18 @@ endif()
 enable_testing()
 add_executable(HonestWorkTests
     tests/test_settings.cpp
+    tests/test_chop_permit.cpp
+    tests/test_panel_host.cpp
+    src/UI/PanelHost.cpp
     src/Core/Settings.cpp
     src/Core/ConfigFile.cpp
 )
-target_include_directories(HonestWorkTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(HonestWorkTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/extern/PrismaUI"
+    "${CMAKE_CURRENT_SOURCE_DIR}/extern/MagelightUI")
 target_compile_features(HonestWorkTests PRIVATE cxx_std_23)
-target_link_libraries(HonestWorkTests PRIVATE toml11::toml11)
+target_compile_definitions(HonestWorkTests PRIVATE UNICODE _UNICODE)
+target_link_libraries(HonestWorkTests PRIVATE toml11::toml11 spdlog::spdlog)
 add_test(NAME HonestWorkTests COMMAND HonestWorkTests)
 
 # Fase 33 etapa 8 (D2): Core/DishPrice.h is header-only and pure; its own main

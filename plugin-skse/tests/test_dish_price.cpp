@@ -174,6 +174,14 @@ int main()
 	TestVectors();
 	TestRoundingVectors();
 	TestTerms();
+	Check(D::SawlogPurchaseReference(200.0f, 20.0f) == 10.0f, "Hearthfire logs purchase", 0);
+	Check(D::SawlogPurchaseReference(201.9f, 20.9f) == 10.05f, "purchase truncates globals", 0);
+	for (float cost : { -1.0f, 0.0f, 0.9f, 2147483648.0f, INFINITY, NAN }) {
+		Check(D::SawlogPurchaseReference(cost, 20.0f) == 0.0f, "invalid log cost refused", 0);
+		Check(D::SawlogPurchaseReference(200.0f, cost) == 0.0f, "invalid log count refused", 0);
+	}
+	Check(D::Reference(D::SawlogPurchaseReference(200.0f, 20.0f), 0, 0, 1000, 12, 1.15f, 20, 1.9f) == 31.0f,
+	      "Sawlog purchase reference still climbs the contract ladder", 0);
 	std::printf("HonestWorkDishTests: %d passed, %d failed\n", g_passed, g_failed);
 	return g_failed == 0 ? 0 : 1;
 }

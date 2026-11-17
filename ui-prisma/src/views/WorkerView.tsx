@@ -88,7 +88,7 @@ export function WorkerView({ config, worker, history, gear, dismissFee, house, s
   const collectBlock = pickupBlock(worker);
 
   return (
-    <div className="hw-view">
+    <div className="hw-view hw-view-worker">
       <section className="hw-hero">
         <div className="hw-hero-id">
           <span className="hw-eyebrow">

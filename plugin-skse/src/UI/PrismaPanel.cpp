@@ -14,7 +14,8 @@
 #include "Core/Settings.h"
 #include "UI/SettingsPage.h"
 
-#include "PrismaUI_API.h"
+#include "PanelHost.h"
+#include <filesystem>
 
 #include "RE/B/BSInputDeviceManager.h"
 #include "RE/B/BSKeyboardDevice.h"
@@ -38,7 +39,8 @@ namespace HonestWork::UI::PrismaPanel
 	{
 		using json = nlohmann::json;
 
-		PRISMA_UI_API::IVPrismaUI1* g_prismaUI = nullptr;
+		PanelHost g_host;
+		PanelHost* g_prismaUI = nullptr;
 		PrismaView g_view = 0;
 
 		// Fase 19 (D198): the palette the page should wear. Read on DOM ready
@@ -532,6 +534,29 @@ namespace HonestWork::UI::PrismaPanel
 		// "NONE", or "" when the ore can be worked) and is worded on the page,
 		// so no player-facing sentence is built in Papyrus, where a literal
 		// that collides with an id comes out wearing the id's case (D127/D129).
+		// Separate native: existing consumers keep the SetSourceList signature.
+		void SetMiningQuoteList(RE::StaticFunctionTag*, std::vector<RE::BSFixedString> a_taskIds,
+			std::vector<std::int32_t> a_minSlots, std::vector<std::int32_t> a_maxSlots,
+			std::vector<float> a_unitsPerSlot, RE::BSFixedString a_hold, std::int32_t a_count)
+		{
+			const std::size_t count = (std::min)({ static_cast<std::size_t>((std::max)(a_count, 0)),
+				a_taskIds.size(), a_minSlots.size(), a_maxSlots.size(), a_unitsPerSlot.size() });
+			json quotes = json::array();
+			for (std::size_t i = 0; i < count; ++i) {
+				quotes.push_back(json{ { "taskId", Text(a_taskIds[i]) },
+					{ "minSlots", a_minSlots[i] }, { "maxSlots", a_maxSlots[i] },
+					{ "unitsPerSlot", a_unitsPerSlot[i] } });
+			}
+			json payload{ { "hold", Text(a_hold) }, { "quotes", quotes } };
+			std::string script = "window.hwMiningQuotes && window.hwMiningQuotes(" +
+				payload.dump(-1, ' ', true, json::error_handler_t::replace) + ")";
+			SKSE::GetTaskInterface()->AddTask([script = std::move(script)]() {
+				if (g_prismaUI && g_view) {
+					g_prismaUI->Invoke(g_view, script.c_str());
+				}
+			});
+		}
+
 		void SetSourceList(RE::StaticFunctionTag*, std::vector<RE::BSFixedString> a_taskIds,
 			std::vector<std::int32_t> a_veins, std::vector<std::int32_t> a_units,
 			std::vector<RE::BSFixedString> a_reasons, RE::BSFixedString a_hold, std::int32_t a_count,
@@ -590,6 +615,17 @@ namespace HonestWork::UI::PrismaPanel
 			                     payload.dump(-1, ' ', true, json::error_handler_t::replace) + ")";
 			SKSE::GetTaskInterface()->AddTask([script = std::move(script)]() {
 				if (g_prismaUI && g_view) {
+					// Sawlog's purchase globals can change after kDataLoaded (including a
+					// loaded save). Read them on the game thread whenever sources refresh.
+					// Keep the cached startup payload immutable for the DOM-ready callback.
+					json current = json::parse(g_initPayload);
+					for (auto& task : current["tasks"]) {
+						if (task["profession"] == "laborer" && task["id"] == "labor_sawlog") {
+							task["basePricePerUnit"] = Core::ProfessionsRegistry::TaskUnitPrice("laborer", "labor_sawlog");
+							g_prismaUI->Invoke(g_view, ("window.hwInit(" + current.dump() + ")").c_str());
+							break;
+						}
+					}
 					g_prismaUI->Invoke(g_view, script.c_str());
 				}
 			});
@@ -674,11 +710,18 @@ namespace HonestWork::UI::PrismaPanel
 			});
 		}
 
+		bool CanOpenPanel()
+        {
+            auto* ui = RE::UI::GetSingleton();
+            return ui && !ui->GameIsPaused() && !ui->IsModalMenuOpen() &&
+                !ui->IsItemMenuOpen() && !ui->IsMenuOpen(RE::Console::MENU_NAME);
+        }
+
 		void OpenRecruit(RE::StaticFunctionTag*)
 		{
 			SKSE::GetTaskInterface()->AddTask([]() {
-				if (!g_prismaUI || !g_view) {
-					spdlog::warn("PrismaPanel: OpenRecruit with no panel (Prisma UI missing)");
+				if (!g_prismaUI || !g_view || !CanOpenPanel()) {
+					spdlog::warn("PrismaPanel: OpenRecruit unavailable or blocked by an engine menu");
 					return;
 				}
 				g_prismaUI->Show(g_view);
@@ -696,6 +739,7 @@ namespace HonestWork::UI::PrismaPanel
 			a_vm->RegisterFunction("SetFollowerList", kPanelScriptClass, SetFollowerList);
 			a_vm->RegisterFunction("SetWorkerList", kPanelScriptClass, SetWorkerList);
 			a_vm->RegisterFunction("SetSourceList", kPanelScriptClass, SetSourceList);
+			a_vm->RegisterFunction("SetMiningQuoteList", kPanelScriptClass, SetMiningQuoteList);
 			a_vm->RegisterFunction("SetHistory", kPanelScriptClass, SetHistory);
 			a_vm->RegisterFunction("SetOutcome", kPanelScriptClass, SetOutcome);
 			a_vm->RegisterFunction("OpenRecruit", kPanelScriptClass, OpenRecruit);
@@ -739,6 +783,7 @@ namespace HonestWork::UI::PrismaPanel
 			const bool wasHidden = g_prismaUI->IsHidden(g_view);
 			spdlog::info("PrismaPanel: TogglePanel - panel was {}", wasHidden ? "hidden, opening" : "shown, closing");
 			if (wasHidden) {
+				if (!CanOpenPanel()) return;
 				g_prismaUI->Show(g_view);
 				// pauseGame=false: this panel was never modal under SKSE Menu
 				// Framework either (PanelModule.cpp had no pause call) - the
@@ -803,6 +848,8 @@ namespace HonestWork::UI::PrismaPanel
 					if (g_prismaUI) {
 						signals.prismaAnyFocus = g_prismaUI->HasAnyActiveFocus();
 						signals.prismaOwnFocus = g_view && g_prismaUI->HasFocus(g_view);
+                        if (signals.prismaOwnFocus && std::string_view(g_prismaUI->Name()) == "Magelight UI")
+                            signals.scaleformTextEntry = 0;
 					}
 					signals.smfBlockingWindow = SettingsPage::SmfBlockingWindowOpen();
 					const char* textEntry = Core::Settings::TextEntrySource(signals);
@@ -938,12 +985,16 @@ namespace HonestWork::UI::PrismaPanel
 
 	void OnDataLoaded()
 	{
-		g_prismaUI = PRISMA_UI_API::RequestPluginAPI<PRISMA_UI_API::IVPrismaUI1>();
-		if (!g_prismaUI) {
-			spdlog::warn("PrismaPanel: Prisma UI not installed or interface V1 unavailable - the operator "
-						 "panel will not be available this session.");
-			return;
-		}
+        wchar_t executable[MAX_PATH]{};
+        ::GetModuleFileNameW(nullptr, executable, MAX_PATH);
+        const auto html = (std::filesystem::path(executable).parent_path() /
+            L"Data/Magelight/HonestWork/views/index.html").u8string();
+        g_host.Connect(PRISMA_UI_API::RequestPluginAPI<PRISMA_UI_API::IVPrismaUI1>(),
+            MAGELIGHT_API::RequestApi4(),
+            [](PanelHost::Task task) { SKSE::GetTaskInterface()->AddTask(std::move(task)); },
+            []() { SendPanelClosed("host exit"); },
+            std::string(reinterpret_cast<const char*>(html.data()), html.size()));
+        g_prismaUI = &g_host;
 
 		g_initPayload = BuildInitPayload();
 		{
@@ -966,6 +1017,12 @@ namespace HonestWork::UI::PrismaPanel
 				SendPalette(a_view, CurrentPalette(), "page loaded");
 			}
 		});
+
+        if (!g_view) {
+            g_prismaUI = nullptr;
+            spdlog::warn("PanelHost: neither Prisma UI nor Magelight UI could create the operator panel");
+            return;
+        }
 
 		g_prismaUI->RegisterJSListener(g_view, "hwIssueContract", &OnIssueContract);
 		g_prismaUI->RegisterJSListener(g_view, "hwIssueOccupied", &OnIssueOccupied);
@@ -996,6 +1053,11 @@ namespace HonestWork::UI::PrismaPanel
 			Core::Settings::FormatHotkey(Core::AppConfig::Get().hotkeyOpenPanel, Core::AppConfig::Get().hotkeyModifiers),
 			Core::AppConfig::Get().hotkeyOpenPanel, Core::Settings::ModifiersToToml(Core::AppConfig::Get().hotkeyModifiers));
 	}
+
+    void OnLoadBoundary()
+    {
+        if (g_prismaUI) g_host.Reset();
+    }
 
 	void SetPalette(const std::string& a_palette)
 	{

@@ -15,6 +15,8 @@
 // before anything else in this load could plausibly want them.
 
 #include "Core/AppConfig.h"
+#include "Core/ChopSandboxGuard.h"
+#include "Core/ChopPermit.h"
 #include "Core/Log.h"
 #include "Core/ProfessionsRegistry.h"
 #include "Core/TestChannel.h"
@@ -36,15 +38,20 @@ namespace
 		if (a_msg->type == SKSE::MessagingInterface::kNewGame ||
 			a_msg->type == SKSE::MessagingInterface::kPreLoadGame) {
 			HonestWork::Core::WorkerNatives::ClearWatched();
+			HonestWork::UI::PrismaPanel::OnLoadBoundary();
 		}
 
 		if (a_msg->type == SKSE::MessagingInterface::kDataLoaded) {
+			HonestWork::Core::ChopSandboxGuard::OnDataLoaded();
 			HonestWork::Core::WorkerNatives::OnDataLoaded();
 			HonestWork::Core::ProfessionsRegistry::MergeAll();
 			HonestWork::UI::PrismaPanel::OnDataLoaded();
 			// Fase 19 (D195): optional - without the SKSE Menu Framework this
 			// only logs, and the config stays in the TOML.
 			HonestWork::UI::SettingsPage::Register();
+		}
+		if (a_msg->type == SKSE::MessagingInterface::kPostLoadGame) {
+			HonestWork::Core::ChopPermit::OnPostLoad();
 		}
 	}
 }
@@ -82,6 +89,9 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 	// death, formerly taken from the PO3 Papyrus Extender.
 	if (!HonestWork::Core::WorkerNatives::Register()) {
 		spdlog::error("WorkerNatives: Papyrus registration refused - WOSK_Native unbound, workers cannot be pointed at a destination.");
+	}
+	if (!HonestWork::Core::ChopPermit::Register()) {
+		spdlog::error("WOSK-PERMIT: initialization failed; chopping authorization unavailable.");
 	}
 
 	// Not fatal to loading (the panel still works), but without it every
