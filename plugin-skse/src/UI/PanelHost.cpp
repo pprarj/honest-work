@@ -24,9 +24,22 @@ namespace HonestWork::UI
         html_ = std::move(html);
     }
 
+    // F40 etapa 18 (D472): Magelight UI first when it is installed and usable;
+    // Prisma UI when Magelight is absent, too old, or refuses the view.
     PrismaView PanelHost::CreateView(const char* path, Ready ready)
     {
         ready_ = ready;
+        const bool magelight = MagelightUsable();
+        spdlog::info("PanelHost: hosts found - Magelight UI {}, Prisma UI {}; Magelight is preferred",
+                     magelight ? "usable" : (ml_ ? "present, not usable" : "absent"), prisma_ ? "present" : "absent");
+        if (magelight) {
+            usingPrisma_ = false;
+            if (CreateMagelightView()) {
+                spdlog::info("PanelHost: selected Magelight UI (host {}, API {}), view {}", ml_->hostVersion, ml_->apiVersion, view_);
+                return view_;
+            }
+            spdlog::warn("PanelHost: Magelight UI refused the view; trying Prisma UI");
+        }
         if (prisma_) {
             usingPrisma_ = true;
             view_ = prisma_->CreateView(path, &PrismaReady);
@@ -38,15 +51,22 @@ namespace HonestWork::UI
             if (view_) prisma_->Destroy(view_);
             view_ = 0;
             usingPrisma_ = false;
-            spdlog::warn("PanelHost: Prisma creation failed; trying Magelight UI");
+            spdlog::warn("PanelHost: Prisma creation failed");
         }
+        spdlog::warn("PanelHost: no supported panel host; simulation and ledger remain available");
+        return 0;
+    }
+
+    bool PanelHost::MagelightUsable() const
+    {
         // Do not read appended fields until their published host-version gate.
-        if (!ml_ || ml_->apiVersion != ML::kApiVersion4 || ml_->hostVersionNumber < ML::PackVersion(1, 5, 0) ||
-            !ml_->PostGameTask || !ml_->CancelUIModeRequest || !ml_->SetEscapeCapture ||
-            !ml_->QueryCapability("uiModeCancel")) {
-            spdlog::warn("PanelHost: no supported panel host; simulation and ledger remain available");
-            return 0;
-        }
+        return ml_ && ml_->apiVersion == ML::kApiVersion4 && ml_->hostVersionNumber >= ML::PackVersion(1, 5, 0) &&
+               ml_->PostGameTask && ml_->CancelUIModeRequest && ml_->SetEscapeCapture &&
+               ml_->QueryCapability("uiModeCancel");
+    }
+
+    bool PanelHost::CreateMagelightView()
+    {
         ML::ModDesc mod{};
         mod.size = sizeof(mod);
         mod.modId = "HonestWork";
@@ -55,7 +75,7 @@ namespace HonestWork::UI
         mod.callbackThread = ML::CallbackThread::GameThread;
         mod.onEvent = &Event;
         mod.user = this;
-        if (ml_->RegisterMod(&mod, &mod_) != ML::Result::Ok || !mod_) return 0;
+        if (ml_->RegisterMod(&mod, &mod_) != ML::Result::Ok || !mod_) return false;
         ML::ViewDesc view{};
         view.size = sizeof(view);
         view.name = "panel";
@@ -66,9 +86,9 @@ namespace HonestWork::UI
             ml_->UnregisterMod(mod_);
             mod_ = 0;
             view_ = 0;
+            return false;
         }
-        spdlog::info("PanelHost: Magelight host {}, API {}, view {}", ml_->hostVersion, ml_->apiVersion, view_);
-        return view_;
+        return true;
     }
 
     void PanelHost::PrismaReady(PrismaView view)

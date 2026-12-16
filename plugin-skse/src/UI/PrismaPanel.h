@@ -43,4 +43,10 @@ namespace HonestWork::UI::PrismaPanel
 	// the page now (window.hwTheme) and again on every DOM ready. Unknown names
 	// become "frost". Safe from any thread: the view is touched from an SKSE task.
 	void SetPalette(const std::string& a_palette);
+
+	// F40 etapa 19 (D475): sends the configured panel key to the page
+	// (window.hwHotkey), with whether the page closes the panel on it - true only
+	// under Magelight UI, which keeps the keyboard from the input sink while the
+	// page has focus. Also sent on every DOM ready. Safe from any thread.
+	void SendHotkey(const char* a_why);
 }

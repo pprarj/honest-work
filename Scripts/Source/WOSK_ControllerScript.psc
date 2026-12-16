@@ -24,7 +24,7 @@ Book Property LedgerBook Auto
 ; if this is ever None.
 
 Int Property WorkerPoolSize = 4 Auto Hidden
-; MVP pool size. Aliases are indexed 0..WorkerPoolSize-1.
+; Legacy property retained for saves and script callers. Runtime loops read the quest.
 
 Quest Property CandidatePool Auto
 ; D104 etapa 2: WOSK_CandidatePool (0x01000813) - 5 aliases holding the
@@ -43,6 +43,7 @@ String Property PENDING_DELETE_KEY = "WOSK_PendingDelete" Auto Hidden
 ; ---------------------------------------------------------------------------
 
 Function OnPlayerLoadGameHandler()
+    WorkerPoolSize = WorkerPoolCount()
     Debug.Trace("WOSK_Controller: OnPlayerLoadGame -> RefreshLedger")
     SweepPendingDeletes()
     WOSK_Backpack.OnGameLoaded()
@@ -50,9 +51,44 @@ Function OnPlayerLoadGameHandler()
     WOSK_DepletionScript.ClearLegacyPending()
     UpdateSources()
     KeepHiringAgentName()
+    AuditPoolAliases()
     RefillCandidatePool()
     ArmPoolClock()
     RefreshLedger()
+EndFunction
+
+; F40 (save from 1.3.0): the plugin raised the worker aliases 4 -> 6 and the
+; candidate aliases 13 -> 18 on quests that are already running. Candidate
+; aliases are filled by RefillCandidatePool on every load; worker aliases at hire,
+; whose slot search takes only an alias with WOSK_WorkerAliasScript bound, so an
+; alias the engine did not bind is skipped before any gold moves.
+; ASSUMPTION: the engine adds the new aliases, with their scripts, to a quest
+; already running in a 1.3.0 save (precedents D163 and D218, never measured in
+; game; TESTPLAN F40.2B.3). This writes, once per load, what each alias has.
+Function AuditPoolAliases()
+    Int workers = WorkerPoolCount()
+    Int unbound = 0
+    Int i = 0
+    while i < workers
+        if !(WorkerPool.GetAlias(i) as WOSK_WorkerAliasScript)
+            Debug.Trace("WOSK_Controller: MIGRATION worker alias " + i + " has no WOSK_WorkerAliasScript - skipped by hiring")
+            unbound += 1
+        endIf
+        i += 1
+    endwhile
+    Int candidates = 0
+    if CandidatePool
+        candidates = CandidatePool.GetNumAliases()
+    endIf
+    i = 0
+    while i < candidates
+        if !(CandidatePool.GetAlias(i) as WOSK_CandidateAliasScript)
+            Debug.Trace("WOSK_Controller: MIGRATION candidate alias " + i + " has no WOSK_CandidateAliasScript")
+            unbound += 1
+        endIf
+        i += 1
+    endwhile
+    Debug.Trace("WOSK_Controller: MIGRATION aliases workers=" + workers + " candidates=" + candidates + " unbound=" + unbound)
 EndFunction
 
 ; Fase 33 etapa 2 (D263, V065): a hired worker without a running contract is in his home
@@ -61,8 +97,9 @@ Function EnsureWorkersHome(string asWhy)
     if !WorkerPool
         return
     endIf
+    Int poolSize = WorkerPoolCount()
     Int i = 0
-    while i < WorkerPoolSize
+    while i < poolSize
         WOSK_WorkerAliasScript w = WorkerPool.GetAlias(i) as WOSK_WorkerAliasScript
         if w
             w.EnsureAtHome(asWhy)
@@ -78,8 +115,9 @@ Function LogFollowersInPlayerCell()
         return
     endIf
     Cell here = Game.GetPlayer().GetParentCell()
+    Int poolSize = WorkerPoolCount()
     Int i = 0
-    while i < WorkerPoolSize
+    while i < poolSize
         WOSK_WorkerAliasScript w = WorkerPool.GetAlias(i) as WOSK_WorkerAliasScript
         if w
             Actor a = w.GetActorRef()
@@ -105,11 +143,19 @@ Event OnUpdateGameTime()
     ArmPoolClock()
 EndEvent
 
+Int Function WorkerPoolCount()
+    if WorkerPool
+        return WorkerPool.GetNumAliases()
+    endIf
+    return 0
+EndFunction
+
 ; V024: the workers' travel targets (PO3 SetLinkedRef) do not seem to survive a
 ; save; each worker alias puts its own back (WOSK_WorkerAliasScript).
 Function RestoreTravelTargets()
+    Int poolSize = WorkerPoolCount()
     Int i = 0
-    while i < WorkerPoolSize
+    while i < poolSize
         WOSK_WorkerAliasScript w = WorkerPool.GetAlias(i) as WOSK_WorkerAliasScript
         if w
             w.RestoreTravelTarget()
@@ -126,12 +172,17 @@ Function OnCellLoadHandler()
     RefillCandidatePool()
     EnsureWorkersHome("cell load")
     LogFollowersInPlayerCell()
+    ; F40 etapa 14 (D445): entering the hall shows the kitchen line without the sweep.
+    if InHeljarchenHall()
+        RefreshSourcesForHold("The Pale")
+    endIf
 EndFunction
 
 ; D104 etapa 2: the candidate pool fills itself shortly after the quest
 ; starts - not inside OnInit, where WOSK_CandidatePool's aliases may not be
 ; filled yet.
 Event OnInit()
+    WorkerPoolSize = WorkerPoolCount()
     RegisterForSingleUpdate(10.0)
     ArmPoolClock()
 EndEvent
@@ -153,6 +204,8 @@ Function UpdateSources()
     string hold = MvpHold()
     WOSK_DepletionScript.RecordPlayerVisit(hold)
     WOSK_DepletionScript.SyncHold(hold)
+    WOSK_DepletionScript.RecordPlayerVisit("The Pale")
+    WOSK_DepletionScript.SyncHold("The Pale")
 EndFunction
 
 ; The MVP's only hold, as the worker aliases name it (WOSK_WorkerAliasScript.MVP_HOLD).
@@ -170,7 +223,7 @@ EndFunction
 ; ---------------------------------------------------------------------------
 
 Function RefreshLedger()
-    string text = WOSK_LedgerScript.BuildLedgerText(WorkerPool, WorkerPoolSize)
+    string text = WOSK_LedgerScript.BuildLedgerText(WorkerPool, WorkerPoolCount())
     if LedgerBook
         Lodestone.SetBookText(LedgerBook, text)
     endIf
@@ -192,20 +245,23 @@ Int Function RefreshWorkerList()
     ; Fase 31 conserto 1 (D258): how many times the list went to the panel, for the harness
     ; (PSH01-PSH04): "pushed after every change" is read off this number, not assumed.
     StorageUtil.AdjustIntValue(None, "WOSK_PanelPushes", 1)
-    ; 4 mirrors the WorkerPoolSize property default, same compile-time-constant
-    ; limitation as GetWorkers() below: change one and this needs changing too.
-    string[] names = new string[4]
-    string[] professions = new string[4]
-    string[] tiers = new string[4]
-    string[] holds = new string[4]
-    string[] states = new string[4]
-    Float[] hoursLeft = new Float[4]
-    Int[] slots = new Int[4]
-    Int[] canIssue = new Int[4]
-    string hold = MvpHold()
+    Int poolSize = WorkerPoolCount()
+    ; Supply arrays even when the quest property is unavailable.
+    Int listSize = poolSize
+    if listSize == 0
+        listSize = 1
+    endIf
+    string[] names = Utility.CreateStringArray(listSize)
+    string[] professions = Utility.CreateStringArray(listSize)
+    string[] tiers = Utility.CreateStringArray(listSize)
+    string[] holds = Utility.CreateStringArray(listSize)
+    string[] states = Utility.CreateStringArray(listSize)
+    Float[] hoursLeft = Utility.CreateFloatArray(listSize)
+    Int[] slots = Utility.CreateIntArray(listSize)
+    Int[] canIssue = Utility.CreateIntArray(listSize)
     Int count = 0
     Int i = 0
-    while i < WorkerPoolSize && i < 4
+    while i < poolSize
         WOSK_WorkerAliasScript a = WorkerPool.GetAlias(i) as WOSK_WorkerAliasScript
         Actor worker = None
         if a
@@ -217,9 +273,6 @@ Int Function RefreshWorkerList()
             names[count] = worker.GetDisplayName()
             professions[count] = StorageUtil.GetStringValue(worker, "WOSK_Profession", "miner")
             tiers[count] = WOSK_Names.TierLabel(StorageUtil.GetStringValue(worker, "WOSK_Tier", "apprentice"))
-            ; The MVP has one hold, so the grouping the maintainer asked for is one
-            ; group today. The field is sent anyway: the page groups by it, and
-            ; the day a second hold exists nothing on the page has to change.
             holds[count] = WorkerHold(worker)
             states[count] = WOSK_Names.StateLabelDeparted(lifecycle, contract, professions[count], StorageUtil.GetStringValue(worker, "WOSK_House", ""), StorageUtil.GetIntValue(worker, "WOSK_Departed", 1))
             ; Fase 28 conserto 1 (D238): AWAITING_PICKUP rows carry -2/-3/-4 here.
@@ -243,8 +296,7 @@ Int Function RefreshWorkerList()
         endIf
         i += 1
     endwhile
-    ; Fase 33 etapa 10 (F4): the hold the page is told, once per push; before, no log said it.
-    Debug.Trace("WOSK_Controller: worker list sent, " + count + " worker(s), hold '" + hold + "'")
+    Debug.Trace("WOSK_Controller: worker list sent, " + count + " worker(s)")
     WOSK_Panel.SetWorkerList(names, professions, tiers, holds, states, hoursLeft, slots, canIssue, count)
     ; Fase 30 (D244): what each hunter carries rides on its own channel, after the list.
     Int g = 0
@@ -273,14 +325,16 @@ EndFunction
 ; when no contract runs; slot -1: the house a new cook moves into (code), same arg.
 Function PushHouse(Actor akCook, Int aiSlot)
     Int open = 0
-    string current = WOSK_PlayerHouse.ChosenHouse()
+    string houseHold = _recruiterHold
+    string current = WOSK_PlayerHouse.ChosenHouseForHold(houseHold)
     if akCook
         current = StorageUtil.GetStringValue(akCook, "WOSK_House", "")
+        houseHold = WorkerHold(akCook)
         if StorageUtil.GetStringValue(akCook, "WOSK_Contract", "IDLE") == "IDLE"
             open = 1
         endIf
     endIf
-    WOSK_Panel.SetOutcome("house", aiSlot, current, WOSK_PlayerHouse.OwnedHouses(), open)
+    WOSK_Panel.SetOutcome("house", aiSlot, current, WOSK_PlayerHouse.OwnedHousesForHold(houseHold), open)
 EndFunction
 
 ; The panel's house order, riding the contract order's channel (the DLL passes the task id
@@ -303,6 +357,10 @@ Bool Function _HouseOrder(Int aiSlot, string asHouse)
     if w
         cook = w.GetActorRef()
     endIf
+    if cook && WorkerHold(cook) != WOSK_PlayerHouse.HouseHold(asHouse)
+        WOSK_PanelBridgeScript.ReportOutcome("home", aiSlot, "HOLD", asHouse, 0)
+        return false
+    endIf
     string code = WOSK_PlayerHouse.ChangeHouse(cook, asHouse)
     WOSK_PanelBridgeScript.ReportOutcome("home", aiSlot, code, asHouse, 0)
     if code == "OK"
@@ -317,8 +375,7 @@ EndFunction
 ; Overview and Worker tabs. Same beats as RefreshWorkerList. Returns the number
 ; of statement lines sent.
 Int Function RefreshHistory()
-    ; 30 mirrors WOSK_LedgerScript.JournalMax(), 4 the worker pool (array sizes
-    ; must be compile-time constants).
+    ; 30 mirrors WOSK_LedgerScript.JournalMax().
     string[] journal = new string[30]
     string journalKey = WOSK_LedgerScript.JournalKey()
     Int total = StorageUtil.StringListCount(None, journalKey)
@@ -334,15 +391,20 @@ Int Function RefreshHistory()
         j += 1
     endwhile
 
-    Int[] slots = new Int[4]
-    Int[] completed = new Int[4]
-    Int[] goldSpent = new Int[4]
-    Int[] value = new Int[4]
-    string[] histories = new string[4]
+    Int poolSize = WorkerPoolCount()
+    Int listSize = poolSize
+    if listSize == 0
+        listSize = 1
+    endIf
+    Int[] slots = Utility.CreateIntArray(listSize)
+    Int[] completed = Utility.CreateIntArray(listSize)
+    Int[] goldSpent = Utility.CreateIntArray(listSize)
+    Int[] value = Utility.CreateIntArray(listSize)
+    string[] histories = Utility.CreateStringArray(listSize)
     Int count = 0
     Int active = 0
     Int i = 0
-    while i < WorkerPoolSize && i < 4
+    while i < poolSize
         WOSK_WorkerAliasScript a = WorkerPool.GetAlias(i) as WOSK_WorkerAliasScript
         Actor worker = None
         if a
@@ -402,7 +464,10 @@ Int Function RefreshSourcesForHold(string hold)
     Int count = 0
     Bool sampled = false
     Int p = 0
-    Int professionCount = WOSK_Registry.CountProfessions()
+    Int professionCount = 0
+    if ContractOffersEnabled(hold)
+        professionCount = WOSK_Registry.CountProfessions()
+    endIf
     while p < professionCount && count < 64
         string profession = WOSK_Registry.GetProfessionId(p, "")
         Int t = 0
@@ -433,7 +498,7 @@ Int Function RefreshSourcesForHold(string hold)
             string kitchen = ""
             string cookHouse = ""
             if WOSK_PlayerHouse.RequiresHouse(profession) && WOSK_Registry.CountHoldSources(hold, resourceType) > 0
-                cookHouse = WOSK_PlayerHouse.ChosenHouse()
+                cookHouse = WOSK_PlayerHouse.ChosenHouseForHold(hold)
                 kitchen = WOSK_PlayerHouse.KitchenZone(cookHouse)
                 if kitchen == ""
                     available = 0
@@ -447,6 +512,15 @@ Int Function RefreshSourcesForHold(string hold)
                     endIf
                 endIf
             endIf
+            if hold == "The Pale" && (taskId == "labor_building_materials" || taskId == "labor_sawlog") && !WOSK_Pale.TaskDeliveryReady(taskId)
+                available = 0
+                reason = "NONE"
+            endIf
+            ; F40 etapa 14 (D446): the Pale flowers are not capped by the plants loaded now.
+            ; F40 etapa 14 (D449): "Out of sight" says where the source is.
+            if reason == "COLD_UNRESOLVED" && place == "" && hold == "The Pale"
+                place = WOSK_Pale.ColdPlace(resourceType)
+            endIf
             Int backIn = 0
             if reason == "DEPLETED"
                 if kitchen != ""
@@ -457,7 +531,7 @@ Int Function RefreshSourcesForHold(string hold)
             endIf
             ; Regional labor quotes resume with recruitment in a later version.
             ; Previously also quoted labor_building_materials and labor_sawlog.
-            if profession == "miner"
+            if profession == "miner" || hold == "The Pale"
                 Int[] bounds = WOSK_DepletionScript.QuoteSlots(hold, resourceType)
                 quoteMin[count] = bounds[0]
                 quoteMax[count] = bounds[1]
@@ -555,8 +629,9 @@ EndFunction
 
 Int Function ReportWorkerPositions()
     Int shown = 0
+    Int poolSize = WorkerPoolCount()
     Int i = 0
-    while i < WorkerPoolSize
+    while i < poolSize
         WOSK_WorkerAliasScript a = WorkerPool.GetAlias(i) as WOSK_WorkerAliasScript
         if a
             string line = a.TrackerLine()
@@ -581,8 +656,9 @@ EndFunction
 ; ---------------------------------------------------------------------------
 
 Function CheckAllEncounters()
+    Int poolSize = WorkerPoolCount()
     Int i = 0
-    while i < WorkerPoolSize
+    while i < poolSize
         ReferenceAlias a = WorkerPool.GetAlias(i) as ReferenceAlias
         if a
             (a as WOSK_WorkerAliasScript).CheckEncounter()
@@ -625,25 +701,26 @@ Int Function HireCandidate(Actor akCandidate)
     string profession = EnsureCandidateProfession(akCandidate)
     ; Fase 33 etapa 10 (D294): ONE cook per hold. The second is refused here, before
     ; any gold moves; a save that already has two keeps both (nobody is dismissed).
-    string blocked = HireBlockReason(profession)
+    string blocked = HireBlockReason(profession, workerHoldId)
     if blocked != ""
         Debug.Notification("Honest Work: " + HireBlockText(blocked))
-        Debug.Trace("WOSK_Controller: HireCandidate refused, " + akCandidate + " (" + profession + ") - " + blocked + ", the hold '" + MvpHold() + "' already has " + CountWorkersOfProfession(profession))
+        Debug.Trace("WOSK_Controller: HireCandidate refused, " + akCandidate + " (" + profession + ") - " + blocked + ", the hold '" + WorkerHold(akCandidate) + "' already has " + CountWorkersOfProfession(profession, workerHoldId))
         return -1
     endIf
     string house = ""
     if WOSK_PlayerHouse.RequiresHouse(profession)
         ; Fase 33 etapa 2 (D267): the house the player chose for his cook, else the first.
-        house = WOSK_PlayerHouse.ChosenHouse()
+        house = WOSK_PlayerHouse.ChosenHouseForHold(WorkerHold(akCandidate))
         if house == ""
-            Debug.Notification("Honest Work: " + WOSK_PlayerHouse.NeedsHouseText(CandidateShownName(akCandidate)))
+            Debug.Notification("Honest Work: " + WOSK_PlayerHouse.NeedsHouseInHoldText(CandidateShownName(akCandidate), WorkerHold(akCandidate)))
             Debug.Trace("WOSK_Controller: HireCandidate refused, " + akCandidate + " (" + profession + ") needs a house of the player in the hold, none owned")
             return -1
         endIf
     endIf
+    Int poolSize = WorkerPoolCount()
     Int i = 0
-    while i < WorkerPoolSize
-        ReferenceAlias a = WorkerPool.GetAlias(i) as ReferenceAlias
+    while i < poolSize
+        WOSK_WorkerAliasScript a = WorkerPool.GetAlias(i) as WOSK_WorkerAliasScript
         if a && !a.GetReference()
             ; D104: hiring is paid once, by the candidate's tier.
             Int price = GetHirePrice(akCandidate)
@@ -694,7 +771,7 @@ Int Function HireCandidate(Actor akCandidate)
                 ; Fase 26 (D229): said once, at the hire, so the player knows where he went.
                 Debug.Notification("Honest Work: " + WOSK_PlayerHouse.MovedIntoText(CandidateShownName(akCandidate), house))
             endIf
-            Debug.Trace("WOSK_Controller: hired " + akCandidate + " (" + tier + ") into slot " + i + " for " + price + " gold, house='" + house + "', hold='" + MvpHold() + "'")
+            Debug.Trace("WOSK_Controller: hired " + akCandidate + " (" + tier + ") into slot " + i + " for " + price + " gold, house='" + house + "', hold='" + WorkerHold(akCandidate) + "'")
             ; Queue item 11: a hire is the one change that ADDS a row, and it
             ; passes through no alias, so _AdvanceTo never sees it.
             RefreshWorkerList()
@@ -708,7 +785,7 @@ Int Function HireCandidate(Actor akCandidate)
         endIf
         i += 1
     endwhile
-    Debug.Trace("WOSK_Controller: HireCandidate failed, pool full (size=" + WorkerPoolSize + ")")
+    Debug.Trace("WOSK_Controller: HireCandidate failed, pool full (size=" + poolSize + ")")
     return -1
 EndFunction
 
@@ -738,17 +815,22 @@ Int Function HireFollower(Actor akFollower, string asProfession)
         _followerMsg = akFollower.GetDisplayName() + " already works for you."
         return -1
     endIf
+    ; P4: a hold's housecarl keeps his post (D393: Whiterun's and The Pale's).
+    ; The post is asked first: a housecarl is also a framework follower, and
+    ; the framework answer hid the reason that applies to him.
+    if IsAnyHousecarl(akFollower)
+        _followerMsg = akFollower.GetDisplayName() + " is the housecarl of the hold and keeps his post."
+        Debug.Trace("WOSK_Controller: HireFollower refused, " + akFollower + " - HOUSECARL")
+        return -1
+    endIf
     string refusal = WOSK_Followers.Refusal(akFollower)
     if refusal != ""
         _followerMsg = akFollower.GetDisplayName() + " cannot be hired (" + refusal + ")."
         Debug.Trace("WOSK_Controller: HireFollower refused, " + akFollower + " - " + refusal)
         return -1
     endIf
-    ; P4: the hold's housecarl keeps his post.
-    if akFollower == GetHousecarlForHold(0)
-        _followerMsg = akFollower.GetDisplayName() + " is the housecarl of the hold and keeps his post."
-        return -1
-    endIf
+    ; D393: a follower works out of Whiterun - home, cap and count are the
+    ; Whiterun ones (hold 0). The Pale hires only through its own agent.
     Int cap = GetHireCap(0)
     Int count = GetWorkerCount(0)
     if count >= cap
@@ -762,7 +844,7 @@ Int Function HireFollower(Actor akFollower, string asProfession)
     endIf
     string house = ""
     if WOSK_PlayerHouse.RequiresHouse(asProfession)
-        house = WOSK_PlayerHouse.ChosenHouse()
+        house = WOSK_PlayerHouse.ChosenHouseForHold(MvpHold())
         if house == ""
             _followerMsg = WOSK_PlayerHouse.NeedsHouseText(akFollower.GetDisplayName())
             return -1
@@ -770,9 +852,10 @@ Int Function HireFollower(Actor akFollower, string asProfession)
     endIf
     ReferenceAlias slot = None
     Int slotIndex = -1
+    Int poolSize = WorkerPoolCount()
     Int i = 0
-    while i < WorkerPoolSize && !slot
-        ReferenceAlias a = WorkerPool.GetAlias(i) as ReferenceAlias
+    while i < poolSize && !slot
+        WOSK_WorkerAliasScript a = WorkerPool.GetAlias(i) as WOSK_WorkerAliasScript
         if a && !a.GetReference()
             slot = a
             slotIndex = i
@@ -798,6 +881,7 @@ Int Function HireFollower(Actor akFollower, string asProfession)
     StorageUtil.SetIntValue(akFollower, WOSK_Followers.KeyMark(), 1)
     StorageUtil.SetStringValue(akFollower, "WOSK_Profession", asProfession)
     StorageUtil.SetStringValue(akFollower, "WOSK_Tier", tier)
+    StorageUtil.SetStringValue(akFollower, "WOSK_Hold", "Whiterun")
     StorageUtil.SetFloatValue(akFollower, "WOSK_HiredDay", Utility.GetCurrentGameTime())
     ; P6: home is his own in Whiterun; elsewhere the inn marker, one step apart per worker.
     if house != ""
@@ -904,7 +988,12 @@ Function RefreshFollowerList(string asMessage)
                 if loc
                     places[count] = loc.GetName()
                 endIf
-                refused[count] = WOSK_Followers.Refusal(f)
+                ; The same order as HireFollower: the housecarl's post first.
+                if IsAnyHousecarl(f)
+                    refused[count] = "HOUSECARL"
+                else
+                    refused[count] = WOSK_Followers.Refusal(f)
+                endIf
                 tiers[count] = _FollowerTiers(f)
                 count += 1
             endIf
@@ -1039,7 +1128,7 @@ string Function EnsureCandidateTier(Actor akCandidate)
     tiers[2] = "veteran"
     tiers[3] = "master"
     Int first = 0
-    if WorkerHold(akCandidate) == "The Pale" || WorkerHold(akCandidate) == "Hjaalmarch" || WorkerHold(akCandidate) == "Falkreath"
+    if WorkerHold(akCandidate) == "Hjaalmarch" || WorkerHold(akCandidate) == "Falkreath"
         first = 2
     endIf
     Int last = 4
@@ -1093,20 +1182,22 @@ EndFunction
 ; D104 etapa 2b: Thane of the hold. Vanilla keeps it on FavorJarlsMakeFriends
 ; (0x00087E24): GetOutofJailCard sets WhiterunImpGetOutofJail or
 ; WhiterunSonsGetOutofJail to 1 (2 once the card is used), and both ways to
-; the title call it - Favor253 stage 25 (QF_Favor253_000A2C9E.psc:41) and
-; MQ104B stage 160 (QF_MQ104B_0002610C.psc:291). Only Whiterun (hold 0) exists
-; in the MVP.
+; the title call it - Favor253 and MQ104B in Whiterun. Favor256 awards
+; the equivalent Pale card, separate for each Civil War allegiance.
 Bool Function IsThane(Int aiHoldID)
     FavorJarlsMakeFriendsScript friends = Game.GetFormFromFile(0x00087E24, "Skyrim.esm") as FavorJarlsMakeFriendsScript
-    if aiHoldID != 0 || !friends
+    if !friends
         return false
+    elseIf aiHoldID == 0
+        return friends.WhiterunImpGetOutofJail > 0 || friends.WhiterunSonsGetOutofJail > 0
+    elseIf aiHoldID == 1
+        return friends.PaleImpGetOutofJail > 0 || friends.PaleSonsGetOutofJail > 0
     endIf
-    return friends.WhiterunImpGetOutofJail > 0 || friends.WhiterunSonsGetOutofJail > 0
+    return false
 EndFunction
 
 ; D183 (maintainer decision 2026-10-26; was 1 and 2, D104 etapa 2b): 2 workers
 ; per hold, 3 once the player is Thane. The player picks the professions.
-; WOSK_WorkerPool has 4 aliases (WorkerPoolSize), so 3 fit.
 Int Function GetHireCap(Int aiHoldID)
     if IsThane(aiHoldID)
         return 3
@@ -1116,16 +1207,17 @@ EndFunction
 
 ; Fase 33 etapa 10: how many hired workers (an alias holds the actor) have this profession.
 ; The one count the cook rule reads, on the panel's list and on the hire itself.
-Int Function CountWorkersOfProfession(string asProfession)
+Int Function CountWorkersOfProfession(string asProfession, Int aiHoldID = 0)
     Int count = 0
+    Int poolSize = WorkerPoolCount()
     Int i = 0
-    while i < WorkerPoolSize
+    while i < poolSize
         ReferenceAlias a = WorkerPool.GetAlias(i) as ReferenceAlias
         Actor w = None
         if a
             w = a.GetActorRef()
         endIf
-        if w && StorageUtil.GetStringValue(w, "WOSK_Profession", "") == asProfession
+        if w && HoldIndex(WorkerHold(w)) == aiHoldID && StorageUtil.GetStringValue(w, "WOSK_Profession", "") == asProfession
             count += 1
         endIf
         i += 1
@@ -1135,14 +1227,20 @@ EndFunction
 
 ; The id of the rule that stops the hire of a candidate of asProfession, "" when none does.
 ; Only one rule today: a hold has one cook (the kitchen is his house's, D223/D267).
-string Function HireBlockReason(string asProfession)
-    if asProfession == "cook" && CountWorkersOfProfession("cook") > 0
+string Function HireBlockReason(string asProfession, Int aiHoldID = 0)
+    if aiHoldID == 1 && !RegionalProfessionReady(asProfession)
+        return "HOLD_SOURCE"
+    endIf
+    if asProfession == "cook" && CountWorkersOfProfession("cook", aiHoldID) > 0
         return "COOK_HOLD"
     endIf
     return ""
 EndFunction
 
 string Function HireBlockText(string asReason)
+    if asReason == "HOLD_SOURCE"
+        return "no verified work source is available for this trade in this hold yet."
+    endIf
     if asReason == "COOK_HOLD"
         return "you already employ a cook in this hold."
     endIf
@@ -1174,7 +1272,7 @@ Int Function CandidatePoolCount()
         return 0
     endIf
     Int n = CandidatePool.GetNumAliases()
-    Int cap = FixedSlotCount() + ExtraSlotCount() + 3
+    Int cap = FixedSlotCount() + ExtraSlotCount() + 8
     if cap > 0 && n > cap
         n = cap
     endIf
@@ -1226,7 +1324,9 @@ EndFunction
 ; for an extra (D218), whose profession is the candidate's, stored on it.
 ; Mirrors the development reference model candidate_slots.
 string Function SlotProfession(Int aiSlot)
-    if aiSlot >= 10 && aiSlot <= 12
+    if aiSlot >= 13 && aiSlot <= 17
+        return PaleSlotProfession(aiSlot)
+    elseIf aiSlot >= 10 && aiSlot <= 12
         return "laborer"
     endIf
     string hold = MvpHold()
@@ -1252,6 +1352,10 @@ ObjectReference Function SlotMarker(Int aiSlot)
     ObjectReference marker = HallCandidate(aiSlot)
     if marker
         return marker
+    endIf
+    if aiSlot >= 13 && aiSlot <= 17
+        string paleProf = PaleSlotProfession(aiSlot)
+        return WOSK_DepletionScript.ResolveFormRef(WOSK_Registry.GetCandidateSpotString("The Pale", paleProf, "marker", "")) as ObjectReference
     endIf
     if aiSlot >= 10 && aiSlot <= 12
         marker = RegionalMarker(SlotHold(aiSlot), 0)
@@ -1286,12 +1390,15 @@ string Function PlaceOfMarker(ObjectReference akMarker)
         return ""
     endIf
     Int regional = 0
-    while regional < 13
+    while regional < 18
         if akMarker == HallCandidate(regional)
             return "Adventurers' Hall - " + SlotHold(regional)
         endIf
         if regional >= 10 && akMarker == RegionalMarker(SlotHold(regional), 0)
             return RegionalPlace(SlotHold(regional))
+        endIf
+        if regional >= 13 && akMarker == SlotMarker(regional)
+            return "Windpeak Inn"
         endIf
         regional += 1
     endwhile
@@ -1359,6 +1466,7 @@ Function RefillCandidatePool()
             endIf
             a.Clear()
         elseIf a
+            rotation = WOSK_Registry.GetCandidatePoolFloat(SlotHold(i), "rotationDays", 3.0)
             Actor candidate = a.GetActorRef()
             string dueKey = "WOSK_CandidateDue_" + i
             string seededKey = "WOSK_CandidateSeeded_" + i
@@ -1505,8 +1613,8 @@ Function _MigrateCandidate(ReferenceAlias akAlias, Actor akCandidate, Int aiSlot
 EndFunction
 
 Function OpenCandidateVacancy(Int aiSpot)
-    Float refillMin = PoolFloat("refillDaysMin", 3.0)
-    Float refillMax = PoolFloat("refillDaysMax", 7.0)
+    Float refillMin = WOSK_Registry.GetCandidatePoolFloat(SlotHold(aiSpot), "refillDaysMin", 3.0)
+    Float refillMax = WOSK_Registry.GetCandidatePoolFloat(SlotHold(aiSpot), "refillDaysMax", 7.0)
     if refillMax < refillMin
         refillMax = refillMin
     endIf
@@ -1917,13 +2025,13 @@ Int Function RefreshRecruitList(string asMessage)
     ; Fase 24: the last line the Recruit tab was given, for the harness (HSE03).
     StorageUtil.SetStringValue(None, "WOSK_LastRecruitMessage", asMessage)
     ; D218: ten spots (six fixed, four extras) - the pool's alias count.
-    string[] names = new string[13]
-    string[] professions = new string[13]
-    string[] tiers = new string[13]
-    Int[] prices = new Int[13]
-    Int[] spots = new Int[13]
-    string[] places = new string[13]
-    string[] blockedBy = new string[13]
+    string[] names = new string[18]
+    string[] professions = new string[18]
+    string[] tiers = new string[18]
+    Int[] prices = new Int[18]
+    Int[] spots = new Int[18]
+    string[] places = new string[18]
+    string[] blockedBy = new string[18]
     Int poolCount = CandidatePoolCount()
     Int count = 0
     Int i = 0
@@ -1945,7 +2053,7 @@ Int Function RefreshRecruitList(string asMessage)
             prices[count] = GetHirePrice(candidate)
             spots[count] = i
             places[count] = StorageUtil.GetStringValue(candidate, "WOSK_CandidatePlace", "")
-            blockedBy[count] = HireBlockReason(professions[count])
+            blockedBy[count] = HireBlockReason(professions[count], HoldIndex(WorkerHold(candidate)))
             count += 1
         endIf
         i += 1
@@ -1961,9 +2069,25 @@ Int Function RefreshRecruitList(string asMessage)
     ; something.
     string shownLine = asMessage
     if count == 0 && shownLine == ""
-        shownLine = "Nobody has been found yet. Talk to the Hiring Agent, or to the people looking for work around the hold."
+        ; D443: "Nobody has been found yet" only while nobody is hired; with workers
+        ; hired the line speaks of a NEW candidate.
+        Int hiredNow = GetWorkerCount(HoldIndex(_recruiterHold))
+        if !_recruiterPanel
+            hiredNow = GetWorkerCount(0) + GetWorkerCount(1) + GetWorkerCount(2) + GetWorkerCount(3)
+        endIf
+        if hiredNow > 0
+            shownLine = "No new candidate has been found. Talk to the Hiring Agent, or to the people looking for work around the hold."
+        else
+            shownLine = "Nobody has been found yet. Talk to the Hiring Agent, or to the people looking for work around the hold."
+        endIf
     endIf
-    WOSK_Panel.SetRecruitList(names, professions, tiers, prices, spots, places, count, GetWorkerCount(HoldIndex(_recruiterHold)), GetHireCap(HoldIndex(_recruiterHold)), canHire, shownLine, blockedBy)
+    ; D442: the agent's hold goes with the list; the page counts only it. A
+    ; hotkey opening (no agent) sends "" and the page names no hold.
+    string agentHold = ""
+    if _recruiterPanel
+        agentHold = _recruiterHold
+    endIf
+    WOSK_Panel.SetRecruitList(names, professions, tiers, prices, spots, places, count, GetWorkerCount(HoldIndex(_recruiterHold)), GetHireCap(HoldIndex(_recruiterHold)), canHire, shownLine, blockedBy, agentHold)
     ; Fase 34 etapa 2 (D299): the followers section of the same tab.
     RefreshFollowerList("")
     return count
@@ -2007,7 +2131,7 @@ Int Function RevealAllCandidates(string asWhy)
     while i < count
         ReferenceAlias a = CandidatePool.GetAlias(i) as ReferenceAlias
         if a
-            if RevealCandidate(a.GetActorRef(), asWhy)
+            if WorkerHold(a.GetActorRef()) == _recruiterHold && RevealCandidate(a.GetActorRef(), asWhy)
                 revealed += 1
             endIf
         endIf
@@ -2226,8 +2350,9 @@ Int Function WorkerSlotOf(Actor akWorker)
     if !akWorker
         return -1
     endIf
+    Int poolSize = WorkerPoolCount()
     Int i = 0
-    while i < WorkerPoolSize
+    while i < poolSize
         ReferenceAlias a = WorkerPool.GetAlias(i) as ReferenceAlias
         if a && a.GetActorRef() == akWorker
             return i
@@ -2266,18 +2391,21 @@ Function GiveGearByActor(Actor akSpeaker)
     WOSK_Gear.GiveToWorker(akSpeaker)
 EndFunction
 
-; D149 (Fase 12, V029 p.3): housecarl discovery. Whiterun only (MVP): Lydia
-; NPC_ 0x000A2C8E, ACHR HousecarlWhiterunRef 0x000A2C94, quest Favor253
-; 0x000A2C9E (BYOHHouseBuilding only handles DLC housecarls). Cheapest:
-; direct Form lookup + alive check. No faction or BYOH alias needed for
-; hold 0. IsThane already covers the title requirement.
+; D149: use the placed housecarl and check that the actor is available.
+; TODO-VERIFY: 000A2C94 (Skyrim.esm) is HousecarlWhiterunRef, the only placed reference of the
+; Lydia base 000A2C8E in the load order (read in the record 2026-11-27). The base is not an Actor,
+; so there is no second reference to fall back to: an unresolved ref refuses, and says so.
 Actor Function GetHousecarlForHold(Int aiHoldID)
-    if aiHoldID != 0
-        return None
-    endIf
-    Actor housecarl = Game.GetFormFromFile(0x000A2C94, "Skyrim.esm") as Actor
-    if !housecarl
-        housecarl = Game.GetFormFromFile(0x000A2C8E, "Skyrim.esm") as Actor
+    Actor housecarl = None
+    if aiHoldID == 0
+        housecarl = Game.GetFormFromFile(0x000A2C94, "Skyrim.esm") as Actor
+        if !housecarl
+            Debug.Trace("WOSK_Controller: GetHousecarlForHold(0) - HousecarlWhiterunRef 000A2C94 did not resolve; no housecarl")
+        endIf
+    elseIf aiHoldID == 1
+        ; TODO-VERIFY: 00521F (HearthFires.esm) is BYOHHousecarlPaleRef, a placed NPC (read in the
+        ; record 2026-11-27); that it is the one Favor256 gives is not measured in game.
+        housecarl = Game.GetFormFromFile(0x0000521F, "HearthFires.esm") as Actor
     endIf
     if housecarl && !housecarl.IsDead() && !housecarl.IsDisabled()
         return housecarl
@@ -2285,17 +2413,37 @@ Actor Function GetHousecarlForHold(Int aiHoldID)
     return None
 EndFunction
 
+; D393: whether akActor is the housecarl of Whiterun or of The Pale.
+Bool Function IsAnyHousecarl(Actor akActor)
+    return akActor && (akActor == GetHousecarlForHold(0) || akActor == GetHousecarlForHold(1))
+EndFunction
+
 ; D149 (Fase 12, V029 p.4): collect via housecarl. Checks Thane + housecarl
 ; alive, then delegates to WOSK_WorkerAliasScript._PickUpTo(housecarl).
 ; Logs housecarl FormID before AddItem. Refuses with message if no thane
 ; or no housecarl. Only called from dialogue (worker or housecarl branch).
 Bool Function RequestCollectViaHousecarl(Int aiAliasIndex)
-    if !IsThane(0)
-        Debug.Trace("WOSK_Controller: RequestCollectViaHousecarl refused - not Thane of Whiterun")
-        Debug.Notification("Honest Work: You must be Thane of Whiterun to use the housecarl.")
+    if aiAliasIndex < 0 || aiAliasIndex >= WorkerPoolCount()
         return false
     endIf
-    Actor housecarl = GetHousecarlForHold(0)
+    WOSK_WorkerAliasScript w = WorkerPool.GetAlias(aiAliasIndex) as WOSK_WorkerAliasScript
+    if !w || !w.GetActorRef()
+        return false
+    endIf
+    ; D393: the housecarl of the worker's own hold (Whiterun or The Pale), with
+    ; the Thane title of that hold.
+    string hold = WorkerHold(w.GetActorRef())
+    Int holdId = HoldIndex(hold)
+    if holdId > 1
+        Debug.Notification("Honest Work: housecarl collection is unavailable in this hold.")
+        return false
+    endIf
+    if !IsThane(holdId)
+        Debug.Trace("WOSK_Controller: RequestCollectViaHousecarl refused - not Thane of " + hold)
+        Debug.Notification("Honest Work: You must be Thane of " + hold + " to use the housecarl.")
+        return false
+    endIf
+    Actor housecarl = GetHousecarlForHold(holdId)
     if !housecarl
         Debug.Trace("WOSK_Controller: RequestCollectViaHousecarl refused - housecarl not available (dead/disabled)")
         Debug.Notification("Honest Work: Your housecarl is not available.")
@@ -2305,15 +2453,6 @@ Bool Function RequestCollectViaHousecarl(Int aiAliasIndex)
     if WOSK_Followers.IsFollower(housecarl)
         Debug.Trace("WOSK_Controller: RequestCollectViaHousecarl refused - the housecarl works for the player")
         Debug.Notification("Honest Work: Your housecarl works for you; he cannot fetch the batch.")
-        return false
-    endIf
-    ReferenceAlias a = WorkerPool.GetAlias(aiAliasIndex) as ReferenceAlias
-    if !a
-        Debug.Trace("WOSK_Controller: RequestCollectViaHousecarl refused - alias " + aiAliasIndex + " empty")
-        return false
-    endIf
-    WOSK_WorkerAliasScript w = a as WOSK_WorkerAliasScript
-    if !w
         return false
     endIf
     Debug.Trace("WOSK_Controller: RequestCollectViaHousecarl slot " + aiAliasIndex + " housecarl=" + housecarl + " formID=" + housecarl.GetFormID())
@@ -2327,8 +2466,9 @@ Function FireWorkerByActor(Actor akSpeaker)
         Debug.Trace("WOSK_Controller: FireWorkerByActor - no speaker")
         return
     endIf
+    Int poolSize = WorkerPoolCount()
     Int i = 0
-    while i < WorkerPoolSize
+    while i < poolSize
         ReferenceAlias a = WorkerPool.GetAlias(i) as ReferenceAlias
         if a && a.GetActorRef() == akSpeaker
             Debug.Trace("WOSK_Controller: FireWorkerByActor slot " + i + " via dialogue")
@@ -2370,12 +2510,12 @@ Int Function HireFromPool(Int aiSpot)
         Int cap = GetHireCap(HoldIndex(_recruiterHold))
         if GetWorkerCount(HoldIndex(_recruiterHold)) >= cap
             outcome = "You already employ " + cap + " worker(s) in this hold."
-        elseIf HireBlockReason(EnsureCandidateProfession(candidate)) != ""
+        elseIf HireBlockReason(EnsureCandidateProfession(candidate), HoldIndex(WorkerHold(candidate))) != ""
             ; Fase 33 etapa 10: one cook per hold.
-            outcome = "You already employ a cook in this hold."
-        elseIf WOSK_PlayerHouse.RequiresHouse(EnsureCandidateProfession(candidate)) && WOSK_PlayerHouse.OwnedHouse() == ""
+            outcome = HireBlockText(HireBlockReason(EnsureCandidateProfession(candidate), HoldIndex(WorkerHold(candidate))))
+        elseIf WOSK_PlayerHouse.RequiresHouse(EnsureCandidateProfession(candidate)) && WOSK_PlayerHouse.ChosenHouseForHold(WorkerHold(candidate)) == ""
             ; Fase 24 (D223): said on the Recruit tab, where the button was pressed.
-            outcome = WOSK_PlayerHouse.NeedsHouseText(name)
+            outcome = WOSK_PlayerHouse.NeedsHouseInHoldText(name, WorkerHold(candidate))
         elseIf Game.GetPlayer().GetItemCount(Game.GetFormFromFile(0x0000000F, "Skyrim.esm")) < price
             outcome = "Not enough gold: hiring " + name + " costs " + price + "."
         else
@@ -2439,11 +2579,11 @@ EndFunction
 
 Bool Function RequestContract(Int aiAliasIndex, string asTaskId, Bool abConfirmOccupied = false)
     if asTaskId == "quote:firewood" || StringUtil.Find(asTaskId, "quote:firewood:") == 0
-        if aiAliasIndex < 0 || aiAliasIndex >= WorkerPoolSize
+        if aiAliasIndex < 0 || aiAliasIndex >= WorkerPoolCount()
             return false
         endIf
         WOSK_WorkerAliasScript quoted = WorkerPool.GetAlias(aiAliasIndex) as WOSK_WorkerAliasScript
-        if quoted && quoted.GetActorRef()
+        if quoted && quoted.GetActorRef() && ContractOffersEnabled(WorkerHold(quoted.GetActorRef()))
             quoted.PushFirewoodQuote(aiAliasIndex, StringUtil.Substring(asTaskId, StringUtil.GetLength("quote:firewood:")))
             return true
         endIf
@@ -2516,14 +2656,15 @@ Bool Function _AssignGuardWork(Actor akFollower)
         _followerMsg = name + " is already your bodyguard."
         return false
     endIf
+    if IsAnyHousecarl(akFollower)
+        _followerMsg = name + " is the housecarl of the hold and keeps his post."
+        Debug.Trace("WOSK_Controller: AssignGuard refused, " + akFollower + " - HOUSECARL")
+        return false
+    endIf
     string refusal = WOSK_Followers.Refusal(akFollower)
     if refusal != ""
         _followerMsg = name + " cannot be assigned (" + refusal + ")."
         Debug.Trace("WOSK_Controller: AssignGuard refused, " + akFollower + " - " + refusal)
-        return false
-    endIf
-    if akFollower == GetHousecarlForHold(0)
-        _followerMsg = name + " is the housecarl of the hold and keeps his post."
         return false
     endIf
     Int cap = GetHireCap(0)
@@ -2683,8 +2824,9 @@ Bool Function _IsHiredWorker(Actor akWorker)
     if !akWorker
         return false
     endIf
+    Int poolSize = WorkerPoolCount()
     Int i = 0
-    while i < WorkerPoolSize
+    while i < poolSize
         ReferenceAlias a = WorkerPool.GetAlias(i) as ReferenceAlias
         if a && a.GetReference() == akWorker
             return true
@@ -2696,8 +2838,9 @@ EndFunction
 
 Int Function GetWorkerCount(Int aiHoldID)
     Int count = 0
+    Int poolSize = WorkerPoolCount()
     Int i = 0
-    while i < WorkerPoolSize
+    while i < poolSize
         ReferenceAlias a = WorkerPool.GetAlias(i) as ReferenceAlias
         if a && a.GetReference() && HoldIndex(WorkerHold(a.GetActorRef())) == aiHoldID
             count += 1
@@ -2708,13 +2851,14 @@ Int Function GetWorkerCount(Int aiHoldID)
 EndFunction
 
 Form[] Function GetWorkers(Int aiHoldID)
-    ; Papyrus array literals need a compile-time constant size - 4 mirrors
-    ; the WorkerPoolSize property default (MVP pool).
-    ; If WorkerPoolSize is ever changed, this literal needs updating too;
-    ; not auto-derived, a known Papyrus language limitation.
-    Form[] workers = new Form[4]
+    ; Keep indices stable. Slots belonging to other holds remain None.
+    Int poolSize = WorkerPoolCount()
+    if poolSize == 0
+        return new Form[4]
+    endIf
+    Form[] workers = Utility.CreateFormArray(poolSize)
     Int i = 0
-    while i < WorkerPoolSize && i < 4
+    while i < poolSize
         ReferenceAlias a = WorkerPool.GetAlias(i) as ReferenceAlias
         if a
             if a.GetActorRef() && HoldIndex(WorkerHold(a.GetActorRef())) == aiHoldID
@@ -2762,13 +2906,18 @@ Bool Function IsWorkerBusy(Actor akWorker)
     return StorageUtil.GetStringValue(akWorker, "WOSK_Lifecycle", "AVAILABLE") != "AVAILABLE"
 EndFunction
 
+; New orders require a verified catalog and route for this hold.
+Bool Function ContractOffersEnabled(string asHold) global
+    return asHold == "Whiterun" || asHold == "The Pale"
+EndFunction
+
 ; Regional identities belong to the worker, never to the player's current cell.
 string Function WorkerHold(Actor akWorker) global
     return StorageUtil.GetStringValue(akWorker, "WOSK_Hold", "Whiterun")
 EndFunction
 
 string Function SlotHold(Int aiSlot) global
-    if aiSlot == 10
+    if aiSlot == 10 || (aiSlot >= 13 && aiSlot <= 17)
         return "The Pale"
     elseIf aiSlot == 11
         return "Hjaalmarch"
@@ -2799,6 +2948,9 @@ ObjectReference Function RegionalMarker(string asHold, Int aiRole) global
 EndFunction
 
 ObjectReference Function HallHome(string asHold) global
+    if !Game.IsPluginInstalled("HonestWork_AoT.esp")
+        return None
+    endIf
     Int fid = 0x80A
     if asHold == "The Pale"
         fid = 0x80D
@@ -2820,6 +2972,9 @@ ObjectReference Function HallHome(string asHold) global
         if asHold == "Falkreath"
             cellId = 0xB11
         endIf
+    endIf
+    if !Game.IsPluginInstalled(plugin)
+        return None
     endIf
     Cell inside = Game.GetFormFromFile(cellId, plugin) as Cell
     if !home || !inside || home.GetParentCell() != inside
@@ -2857,6 +3012,9 @@ EndFunction
 string _recruiterHold = "Whiterun"
 
 Function RefreshRecruiterLocations()
+    if !Game.IsPluginInstalled("HonestWork_AoT.esp")
+        return
+    endIf
     Int i = 0
     while i < 4
         string hold = "Whiterun"
@@ -2881,7 +3039,7 @@ EndFunction
 
 ; Version policy applies only to new candidates and hires.
 Bool Function RecruitmentEnabled(string asHold) global
-    return asHold == "Whiterun"
+    return asHold == "Whiterun" || asHold == "The Pale"
 EndFunction
 
 string Function RecruiterHoldHere()
@@ -2899,15 +3057,69 @@ string Function RecruiterHoldHere()
     return "Whiterun"
 EndFunction
 
+; F40 etapa 14 (D445, D449): the hold the player is looking at goes first, so its
+; line is right before the sweep of the other three ends (one hold is seconds of
+; real time). Heljarchen Hall puts The Pale first; otherwise the hold of the last
+; contract issued; otherwise Whiterun.
 Int Function RefreshSourceList()
-    Int count = RefreshSourcesForHold("Whiterun")
-    count += RefreshSourcesForHold("The Pale")
-    count += RefreshSourcesForHold("Hjaalmarch")
-    count += RefreshSourcesForHold("Falkreath")
+    string[] holds = new string[4]
+    holds[0] = "Whiterun"
+    holds[1] = "The Pale"
+    holds[2] = "Hjaalmarch"
+    holds[3] = "Falkreath"
+    string focus = SourceFocusHold()
+    Int count = 0
+    if focus != ""
+        count += RefreshSourcesForHold(focus)
+    endIf
+    Int i = 0
+    while i < 4
+        if holds[i] != focus
+            count += RefreshSourcesForHold(holds[i])
+        endIf
+        i += 1
+    endwhile
     return count
 EndFunction
 
+string Function SourceFocusHold()
+    if InHeljarchenHall()
+        return "The Pale"
+    endIf
+    string focus = StorageUtil.GetStringValue(None, "WOSK_SourceFocusHold", "")
+    if focus == "Whiterun" || focus == "The Pale" || focus == "Hjaalmarch" || focus == "Falkreath"
+        return focus
+    endIf
+    return "Whiterun"
+EndFunction
+
+; TODO-VERIFY: 016A56 (HearthFires.esm), the hall's interior cell (D394).
+Bool Function InHeljarchenHall()
+    if !Game.IsPluginInstalled("HearthFires.esm")
+        return false
+    endIf
+    Cell inside = Game.GetFormFromFile(0x016A56, "HearthFires.esm") as Cell
+    return inside && Game.GetPlayer().GetParentCell() == inside
+EndFunction
+
+; F40 etapa 14 (D444): every contract on the game-time timer reads its legs again
+; (the end of a wait, the panel opening).
+Function CatchUpContracts(string asWhy)
+    Int poolSize = WorkerPoolCount()
+    Int i = 0
+    while i < poolSize
+        WOSK_WorkerAliasScript w = WorkerPool.GetAlias(i) as WOSK_WorkerAliasScript
+        if w
+            w.CatchUpClock(asWhy)
+        endIf
+        i += 1
+    endwhile
+EndFunction
+
 ObjectReference Function RawHallCandidate(Int aiSlot) global
+    if !Game.IsPluginInstalled("HonestWork_AoT.esp")
+        return None
+    endIf
     Int fid = 0x800 + aiSlot
     if aiSlot == 10
         fid = 0x80C
@@ -2919,4 +3131,58 @@ ObjectReference Function RawHallCandidate(Int aiSlot) global
         return None
     endIf
     return Game.GetFormFromFile(fid, "HonestWork_AoT.esp") as ObjectReference
+EndFunction
+
+; Appended aliases preserve the regional Laborer and both waiting holds.
+string Function PaleSlotProfession(Int aiSlot) global
+    if aiSlot == 13
+        return "cook"
+    elseIf aiSlot == 14
+        return "fisher"
+    elseIf aiSlot == 15
+        return "herbalist"
+    elseIf aiSlot == 16
+        return "hunter"
+    elseIf aiSlot == 17
+        return "miner"
+    endIf
+    return ""
+EndFunction
+
+; Hiring is also paid: an incomplete profession cannot consume a slot or fee.
+; A cold source (references not resolved from here, dependency present) counts
+; as possible work: the hire is accepted and the contract refuses it before any
+; gold, with its own notice (COLD_UNRESOLVED).
+Bool Function RegionalProfessionReady(string asProfession) global
+    if asProfession == "cook"
+        return WOSK_Pale.KitchenReady()
+    endIf
+    Int i = 0
+    string resource = WOSK_Registry.GetTaskString(asProfession, i, "resourceType", "")
+    while resource != ""
+        if WOSK_DepletionScript.AvailableVeins("The Pale", resource) > 0
+            return true
+        endIf
+        ; No trace here: the panel asks on every refresh; the cold source
+        ; already writes one line per change of its signature (D392).
+        if RegionalColdSource(resource)
+            return true
+        endIf
+        i += 1
+        resource = WOSK_Registry.GetTaskString(asProfession, i, "resourceType", "")
+    endwhile
+    return false
+EndFunction
+
+; Whether some source of asResourceType in The Pale is cold (WOSK_Pale.SourceCold).
+Bool Function RegionalColdSource(string asResourceType) global
+    Int n = WOSK_Registry.CountHoldSources("The Pale", asResourceType)
+    Int i = 0
+    while i < n
+        if WOSK_Pale.SourceCold(WOSK_Registry.GetHoldSourceId("The Pale", asResourceType, i))
+            return true
+        endIf
+        i += 1
+    endwhile
+    return false
 EndFunction

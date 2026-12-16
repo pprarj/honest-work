@@ -68,7 +68,18 @@ Function RegisterEvents()
     RegisterForModEvent("WOSK_PanelOpened", "OnModEvent")
     ; D184: the panel closed - the recruiter sign goes with it.
     RegisterForModEvent("WOSK_PanelClosed", "OnModEvent")
+    ; F40 etapa 14 (D444): the end of a wait or sleep reads the contract legs again.
+    RegisterForMenu("Sleep/Wait Menu")
 EndFunction
+
+Event OnMenuClose(string asMenuName)
+    if asMenuName == "Sleep/Wait Menu"
+        WOSK_ControllerScript c = WOSK_PanelBridgeScript.GetController()
+        if c
+            c.CatchUpContracts("wait")
+        endIf
+    endIf
+EndEvent
 
 Event OnModEvent(string asEventName, string asStrArg, float afNumArg, Form akSender)
     Int aliasIndex = afNumArg as Int
@@ -94,6 +105,8 @@ Event OnModEvent(string asEventName, string asStrArg, float afNumArg, Form akSen
         WOSK_ControllerScript c = WOSK_PanelBridgeScript.GetController()
         if c
             c.OnPanelOpenedByKey()
+            ; F40 etapa 14 (D444): a due leg closes before the rows are drawn.
+            c.CatchUpContracts("panel")
         endIf
         WOSK_PanelBridgeScript.PushPanelState()
     elseIf asEventName == "WOSK_PanelClosed"

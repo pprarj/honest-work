@@ -50,13 +50,53 @@ namespace HonestWork::Core::ConfigFile
 		}
 	}
 
-	bool Read(const std::string& a_path, AppConfig::Config& a_out, std::string& a_error,
+	std::filesystem::path BesideExecutable(const std::filesystem::path& a_executable, std::string_view a_relative)
+	{
+		return a_executable.parent_path() / std::filesystem::path(a_relative).make_preferred();
+	}
+
+	std::string PathText(const std::filesystem::path& a_path)
+	{
+		const auto text = a_path.u8string();
+		return std::string(reinterpret_cast<const char*>(text.data()), text.size());
+	}
+
+	bool Read(const std::filesystem::path& a_path, AppConfig::Config& a_out, std::string& a_error,
 		std::vector<std::string>& a_warnings)
 	{
 		try {
+			// Opened first so a missing file and a malformed one do not share
+			// one message: both used to read "could not parse".
+			if (!std::ifstream(a_path, std::ios::binary)) {
+				a_error = "could not open '" + PathText(a_path) + "' (missing or not readable)";
+				return false;
+			}
 			const auto result = toml::try_parse(a_path);
 			if (result.is_err()) {
-				a_error = "could not parse '" + a_path + "'";
+				a_error = "could not parse '" + PathText(a_path) + "'";
+				const auto& errors = result.unwrap_err();
+				if (!errors.empty()) {
+					// The parser's message spans several lines (the error, then
+					// the file, line and column with the offending text); one log
+					// line keeps them, joined by " | ".
+					std::string detail;
+					for (const char c : toml::format_error(errors.front())) {
+						if (c == '\r') {
+							continue;
+						}
+						if (c == '\n') {
+							if (!detail.empty() && detail.back() != ' ') {
+								detail += " | ";
+							}
+							continue;
+						}
+						detail += c;
+					}
+					while (!detail.empty() && (detail.back() == ' ' || detail.back() == '|')) {
+						detail.pop_back();
+					}
+					a_error += ": " + detail;
+				}
 				return false;
 			}
 			const auto& root = result.unwrap();
@@ -107,12 +147,12 @@ namespace HonestWork::Core::ConfigFile
 			}
 			return true;
 		} catch (const std::exception& e) {
-			a_error = std::string("exception while parsing '") + a_path + "' (" + e.what() + ")";
+			a_error = std::string("exception while parsing '") + PathText(a_path) + "' (" + e.what() + ")";
 			return false;
 		}
 	}
 
-	bool Write(const std::string& a_path, const AppConfig::Config& a_config, std::string& a_error)
+	bool Write(const std::filesystem::path& a_path, const AppConfig::Config& a_config, std::string& a_error)
 	{
 		try {
 			toml::value root = toml::table{};
@@ -129,18 +169,18 @@ namespace HonestWork::Core::ConfigFile
 
 			std::ofstream file(a_path, std::ios::trunc);
 			if (!file) {
-				a_error = "could not open '" + a_path + "' for writing";
+				a_error = "could not open '" + PathText(a_path) + "' for writing";
 				return false;
 			}
 			file << toml::format(root);
 			file.flush();
 			if (!file) {
-				a_error = "could not finish writing '" + a_path + "'";
+				a_error = "could not finish writing '" + PathText(a_path) + "'";
 				return false;
 			}
 			return true;
 		} catch (const std::exception& e) {
-			a_error = std::string("exception writing '") + a_path + "' (" + e.what() + ")";
+			a_error = std::string("exception writing '") + PathText(a_path) + "' (" + e.what() + ")";
 			return false;
 		}
 	}

@@ -108,6 +108,11 @@ namespace HonestWork::UI::SettingsPage
 			if (config.palette != g_saved.palette) {
 				PrismaPanel::SetPalette(config.palette);
 			}
+			// F40 etapa 19 (D475): the page closes the panel on the key itself under
+			// Magelight UI, so it must hear the new key at once.
+			if (config.hotkeyOpenPanel != g_saved.hotkeyOpenPanel || config.hotkeyModifiers != g_saved.hotkeyModifiers) {
+				PrismaPanel::SendHotkey("settings page");
+			}
 			if (Core::AppConfig::SaveToFile()) {
 				spdlog::info("SettingsPage: saved to HonestWork.toml");
 				g_saveStatus = "Saved to HonestWork.toml.";

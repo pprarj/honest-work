@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace HonestWork::Core::Settings
@@ -93,6 +94,45 @@ namespace HonestWork::Core::Settings
 	// closes the panel); when both ours and another view hold focus the signals
 	// cannot tell them apart and the key passes (D205).
 	const char* TextEntrySource(const TextEntrySignals& a_signals);
+
+	// The reason the page gives when it asks the DLL to close the panel (the
+	// hwClosePanel argument, a JSON object): "Esc" when the page received the
+	// key itself - Magelight with escape capture hands Escape to the page as a
+	// keydown and does not leave UI mode - else "close button". Both hosts then
+	// write the same "panel closed (Esc)" line the native Esc path writes.
+	// F40 etapa 19 (D475): "hotkey" when the page closed on the panel key itself
+	// ({"how":"hotkey"}, Magelight UI only - see PageClosesOnHotkey).
+	const char* ClosePanelReason(std::string_view a_argument);
+
+	// F40 etapa 19 (D475): Magelight UI skips the engine keyboard device's poll
+	// while a page has UI mode or focus, so no keyboard ButtonEvent reaches any
+	// input sink then; the page gets the key as a DOM keydown instead. True when
+	// the page, not the sink, must close the panel on its key: that host only.
+	bool PageClosesOnHotkey(std::string_view a_hostName);
+
+	// The Windows scan code of a DirectInput (DIK) code, for MapVirtualKey: the
+	// extended keys (0x80 and up: arrows, keypad Enter, ...) carry the 0xE0 prefix.
+	std::uint32_t WindowsScanCode(std::uint32_t a_code);
+
+	// The window.hwHotkey payload: {"scan":..,"vk":..,"key":"H","ctrl":..,
+	// "shift":..,"alt":..,"pageCloses":..,"host":".."}. a_vk is the virtual key
+	// the keyboard layout gives the scan code (0 when unknown).
+	std::string PageHotkeyJson(std::uint32_t a_code, std::uint32_t a_mask, std::uint32_t a_vk,
+		bool a_pageCloses, std::string_view a_hostName);
+
+	// After the page closed the panel on its key, the key may still be down when
+	// the host gives the keyboard back to the sink; that first frame must not
+	// open the panel again. Armed at the close; a frame of the key with value 0
+	// (the release) or kPageCloseGuardSeconds disarm it.
+	struct PageCloseGuard
+	{
+		bool armed = false;
+		double armedAt = 0.0;
+	};
+	inline constexpr double kPageCloseGuardSeconds = 1.5;
+
+	// One sink frame of the panel key: true when its touch must be dropped.
+	bool PageCloseGuardDrops(PageCloseGuard& a_guard, double a_now, float a_value, bool a_isTouch);
 
 	// Fase 18 conserto 3 (D208): a touch is the release -> pressed transition the
 	// sink sees, not the key-down flag. With the SKSE Menu Framework loaded the

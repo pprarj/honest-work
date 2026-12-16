@@ -148,6 +148,35 @@ Function RouteMark(Actor akWorker, string asPhase) global
     endIf
 EndFunction
 
+; The stamp of a phase that follows one closed by the clock: the hour that
+; phase ran out (the stamp of asFrom plus afDue), never after now and never
+; before the stamp of asFrom; now when asFrom has no stamp. Never overwrites
+; a saved stamp (as RouteMark). The hour of the tick that opened the phase is
+; kept apart (WOSK_RouteTick_<phase>) and both are traced when they differ.
+Function RouteMarkAt(Actor akWorker, string asPhase, string asFrom, Float afDue) global
+    string stampKey = "WOSK_RouteStart_" + asPhase
+    if StorageUtil.HasFloatValue(akWorker, stampKey)
+        return
+    endIf
+    Float now = Utility.GetCurrentGameTime() * 24.0
+    string fromKey = "WOSK_RouteStart_" + asFrom
+    if !StorageUtil.HasFloatValue(akWorker, fromKey) || afDue < 0.0
+        RouteMark(akWorker, asPhase)
+        return
+    endIf
+    Float stamp = StorageUtil.GetFloatValue(akWorker, fromKey, now) + afDue
+    if stamp > now
+        stamp = now
+    endIf
+    StorageUtil.SetFloatValue(akWorker, "WOSK_RouteTick_" + asPhase, now)
+    StorageUtil.SetFloatValue(akWorker, stampKey, stamp)
+    if stamp == now
+        Debug.Trace("WOSK-TIME phase=" + asPhase + " gameHours=" + stamp + " work=" + StorageUtil.GetFloatValue(akWorker, "WOSK_RouteWork", -1.0) + " out=" + StorageUtil.GetFloatValue(akWorker, "WOSK_RouteOut", -1.0) + " back=" + StorageUtil.GetFloatValue(akWorker, "WOSK_RouteBack", -1.0))
+    else
+        Debug.Trace("WOSK-TIME phase=" + asPhase + " gameHours=" + stamp + " tick=" + now + " carried=1 from=" + asFrom + " due=" + afDue + " work=" + StorageUtil.GetFloatValue(akWorker, "WOSK_RouteWork", -1.0) + " out=" + StorageUtil.GetFloatValue(akWorker, "WOSK_RouteOut", -1.0) + " back=" + StorageUtil.GetFloatValue(akWorker, "WOSK_RouteBack", -1.0))
+    endIf
+EndFunction
+
 Float Function RouteHoursLeft(Actor akWorker, string asPhase) global
     string budgetKey = "WOSK_RouteOut"
     if asPhase == "WORKING"
@@ -185,6 +214,12 @@ Function RouteClear(Actor akWorker) global
     StorageUtil.UnsetFloatValue(akWorker, "WOSK_RouteStart_WORKING")
     StorageUtil.UnsetFloatValue(akWorker, "WOSK_RouteStart_TRAVELING_BACK")
     StorageUtil.UnsetFloatValue(akWorker, "WOSK_RouteStart_AWAITING_PICKUP")
+    StorageUtil.UnsetFloatValue(akWorker, "WOSK_RouteTick_WORKING")
+    StorageUtil.UnsetFloatValue(akWorker, "WOSK_RouteTick_TRAVELING_BACK")
+    StorageUtil.UnsetFloatValue(akWorker, "WOSK_RouteTick_AWAITING_PICKUP")
+    StorageUtil.UnsetStringValue(akWorker, "WOSK_LegClosedHow_TRAVELING_TO")
+    StorageUtil.UnsetStringValue(akWorker, "WOSK_LegClosedHow_WORKING")
+    StorageUtil.UnsetStringValue(akWorker, "WOSK_LegClosedHow_TRAVELING_BACK")
     StorageUtil.UnsetFormValue(akWorker, "WOSK_RouteOrigin")
     StorageUtil.UnsetFormValue(akWorker, "WOSK_RouteDestination")
     StorageUtil.UnsetFormValue(akWorker, "WOSK_RouteReturn")

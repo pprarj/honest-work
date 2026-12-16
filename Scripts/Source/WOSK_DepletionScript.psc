@@ -241,6 +241,9 @@ Form Function ResolveFormRef(string asFormRef) global
     if parts.Length != 2
         return None
     endIf
+    if !Game.IsPluginInstalled(parts[0])
+        return None
+    endIf
     return Game.GetFormFromFile(_HexToInt(parts[1]), parts[0])
 EndFunction
 
@@ -600,6 +603,9 @@ EndFunction
 ; ---------------------------------------------------------------------------
 
 string Function SourceStateOf(string asHold, string asSourceId, string asResourceType) global
+    if asHold == "The Pale" && !WOSK_Pale.SourceReady(asSourceId)
+        return "NONE"
+    endIf
     Int remaining = RemainingVeins(asHold, asSourceId, asResourceType)
     string kind = WOSK_Registry.GetHoldSourceString(asHold, asSourceId, "kind", "")
     Bool cleared = true
@@ -787,9 +793,13 @@ string Function RefusalReason(string asHold, string asResourceType) global
     Bool unconfirmed = false
     Bool occupied = false
     Bool depleted = false
+    Bool cold = false
+    Bool notReady = false
+    Bool unreachable = false
     Int i = 0
     while i < n
-        string srcState = SourceStateOf(asHold, WOSK_Registry.GetHoldSourceId(asHold, asResourceType, i), asResourceType)
+        string srcId = WOSK_Registry.GetHoldSourceId(asHold, asResourceType, i)
+        string srcState = SourceStateOf(asHold, srcId, asResourceType)
         if srcState == "CONFIRMED" || srcState == "SAFE"
             return ""
         elseIf srcState == "UNCONFIRMED"
@@ -798,6 +808,15 @@ string Function RefusalReason(string asHold, string asResourceType) global
             occupied = true
         elseIf srcState == "DEPLETED"
             depleted = true
+        elseIf srcState == "NONE" && asHold == "The Pale" && !WOSK_Pale.SourceResolves(srcId)
+            cold = true
+        elseIf srcState == "NONE" && asHold == "The Pale" && !WOSK_Pale.SourceReady(srcId)
+            ; F40 etapa 18 (D464): no reachable plant is a reason of its own.
+            if WOSK_Pale.NotReadyCode(srcId) == "UNREACHABLE"
+                unreachable = true
+            else
+                notReady = true
+            endIf
         endIf
         i += 1
     endwhile
@@ -807,11 +826,42 @@ string Function RefusalReason(string asHold, string asResourceType) global
         return "OCCUPIED"
     elseIf depleted
         return "DEPLETED"
+    elseIf cold
+        return "COLD_UNRESOLVED"
+    elseIf unreachable
+        return "UNREACHABLE"
+    elseIf notReady
+        return "NOT_READY"
     endIf
     return ""
 EndFunction
 
+; The first source of The Pale of the type whose references all resolve and
+; that still is not ready (the one RefusalReason answered NOT_READY for), so
+; the refusal names its own reason (WOSK_Pale.RefusalCode); "" when none.
+string Function NotReadySource(string asHold, string asResourceType) global
+    if asHold != "The Pale"
+        return ""
+    endIf
+    Int n = WOSK_Registry.CountHoldSources(asHold, asResourceType)
+    Int i = 0
+    while i < n
+        string srcId = WOSK_Registry.GetHoldSourceId(asHold, asResourceType, i)
+        if SourceStateOf(asHold, srcId, asResourceType) == "NONE" && WOSK_Pale.SourceResolves(srcId) && !WOSK_Pale.SourceReady(srcId)
+            return srcId
+        endIf
+        i += 1
+    endwhile
+    return ""
+EndFunction
+
 string Function RefusalMessage(string asReason, string asHold, string asResourceType) global
+    if asReason == "UNREACHABLE"
+        return "Honest Work: no plant in " + asHold + " for this work is within a worker's reach now - no gold was charged."
+    endIf
+    if asReason == "COLD_UNRESOLVED"
+        return "Honest Work: the grounds of " + asHold + " for this work cannot be checked from here. Go near them and ask again - no gold was charged."
+    endIf
     ; Fase 15: a type that is not an ore comes from a zone (game, herbs). The
     ; type id is data, not prose, so the message names the grounds, not the type.
     if StringUtil.Find(asResourceType, "ore_") != 0

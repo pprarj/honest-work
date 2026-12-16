@@ -31,6 +31,8 @@ namespace HonestWork::Core::ChopPermit
                 if (!block || !block->GetParentCell() || !block->GetParentCell()->IsAttached() || !block->Is3DLoaded()) return {};
                 auto* data = RE::TESDataHandler::GetSingleton();
                 auto* base = data ? data->LookupForm(0x7022E, "Skyrim.esm") : nullptr;
+                // TODO-VERIFY: 0A91BF (Skyrim.esm) - snowy chopping block base, read offline; not yet confirmed in game.
+                auto* snowBase = data ? data->LookupForm(0xA91BF, "Skyrim.esm") : nullptr;
                 auto* player = RE::PlayerCharacter::GetSingleton();
                 const auto* markers = block->extraList.GetByType<RE::ExtraUsedMarkers>();
                 // Conservatively refuse any marker, including reservations. Empty
@@ -38,7 +40,7 @@ namespace HonestWork::Core::ChopPermit
                 const bool busy = (markers && !markers->usedMarkers.empty()) ||
                     (player && player->GetOccupiedFurniture().get().get() == block);
                 return {true, worker && !worker->IsDead() && !block->IsDisabled() && !block->IsDeleted() &&
-                    base && block->GetBaseObject() == base, busy, ID(block->GetOwner()),
+                    ((base && block->GetBaseObject() == base) || (snowBase && block->GetBaseObject() == snowBase)), busy, ID(block->GetOwner()),
                     ID(block->extraList.GetOwner()), player ? ID(player->GetActorBase()) : 0,
                     worker ? ID(worker->GetActorBase()) : 0};
             }

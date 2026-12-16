@@ -11,6 +11,7 @@ import {
   HW_INIT_EVENT,
   HW_OUTCOME_EVENT,
   HW_RECRUIT_EVENT,
+  HW_PANEL_HIDDEN_EVENT,
   HW_SOURCES_EVENT,
   HW_MINING_QUOTES_EVENT,
   type HwMiningQuotesPayload,
@@ -25,13 +26,15 @@ import {
   type HwWorkerRow,
   type HwWorkersPayload,
   replayHostEvent,
+  panelHotkey,
 } from "./prisma-bridge";
 import { Sidebar } from "./views/Sidebar";
 import { Overview } from "./views/Overview";
 import { WorkerView } from "./views/WorkerView";
 import { ContractsView } from "./views/ContractsView";
 import { RecruitView } from "./views/RecruitView";
-import { capitalize, initialTabFor, parseGear, parseHouse, tierName, wordOutcome, withoutHiding, type GearInfo, type HouseInfo } from "./model";
+import { HoldBar } from "./views/HoldBar";
+import { headerHold, holdOf, holdMemoryKey, initialTabFor, isPanelHotkey, keepSelection, parseGear, parseHouse, pickForHold, recruitEmployed, recruitHold, recruitSignOn, stepHold, stepWorkerInHold, wordOutcome, withoutHiding, workersInHold, type GearInfo, type HouseInfo } from "./model";
 
 // Fase 17 (D167): full-screen panel - workers in a fixed left column, tabs on
 // top. The page draws and captures clicks; every rule stays in Papyrus.
@@ -100,6 +103,28 @@ export default function App() {
   // null), consumed by the next worker list. The recruiter's opening and the
   // worker's own dialogue name their tab themselves and cancel it.
   const openPending = useRef(false);
+  // F40 etapa 18 (D470): set by the agent's first list of an opening (recruitSignOn).
+  const signOn = useRef(false);
+  useEffect(() => {
+    const hidden = () => { signOn.current = false; };
+    window.addEventListener(HW_PANEL_HIDDEN_EVENT, hidden);
+    return () => window.removeEventListener(HW_PANEL_HIDDEN_EVENT, hidden);
+  }, []);
+  // F40 etapa 17 (D458): the last worker picked in each hold (key: holdMemoryKey). The
+  // chosen hold is always the selected worker's, so both tabs share it.
+  const rememberedRef = useRef<Record<string, number>>({});
+  const tabRef = useRef<Tab>(tab);
+  tabRef.current = tab;
+  const pickWorker = useCallback((slot: number | null) => {
+    setSelected(slot);
+    const row = slot === null ? undefined : workersRef.current?.find((w) => w.slot === slot);
+    if (row) rememberedRef.current = { ...rememberedRef.current, [holdMemoryKey(holdOf(row))]: row.slot };
+  }, []);
+  const pickHold = useCallback((hold: string | null) => {
+    if (!hold) return;
+    const slot = pickForHold(workersRef.current, hold, rememberedRef.current, tabRef.current);
+    if (slot !== null) pickWorker(slot);
+  }, [pickWorker]);
 
   useHostEvent<HwInitPayload>(HW_INIT_EVENT, setConfig);
   // Queue item 11: pushed on every contract state change - arrives repeatedly
@@ -113,7 +138,8 @@ export default function App() {
       openPending.current = false;
       const start = initialTabFor(rows);
       setTab(start.tab);
-      if (start.slot !== null) setSelected(start.slot);
+      workersRef.current = rows;
+      if (start.slot !== null) pickWorker(start.slot);
       // The answer of the last visit belongs to the last visit.
       setAnswer(null);
     }
@@ -143,7 +169,7 @@ export default function App() {
     if ((o.action || "").toLowerCase() === "focus") {
       setContractsVisit((visit) => visit + 1);
       openPending.current = false;
-      setSelected(o.slot);
+      pickWorker(o.slot);
       setTab(((o.code || "").toUpperCase() === "CONTRACTS" ? "contracts" : "worker") as Tab);
       return;
     }
@@ -192,7 +218,14 @@ export default function App() {
       // just gave (Hire, refusal), which is not flagged.
       setAnswer((cur) => (cur && cur.emptyList ? null : cur));
     }
-    setTab((current) => (d ? (d.canHire ? "recruit" : current) : current === "recruit" ? "overview" : current));
+    // F40 etapa 17 (D458): the agent's opening shows the agent's hold when the player
+    // has a worker there; otherwise the hold stays as it was.
+    // F40 etapa 18 (D470): only the agent's opening moves the tab and the hold; the lists that
+    // follow it (two per hire) leave both where the player put them.
+    const step = recruitSignOn(signOn.current, d);
+    signOn.current = step.signedOn;
+    if (d && step.open && recruitHold(d) && workersInHold(workersRef.current, recruitHold(d)).length > 0) pickHold(recruitHold(d));
+    setTab((current) => (d ? (step.open ? "recruit" : current) : current === "recruit" ? "overview" : current));
   });
 
   // The selection follows the list: the first worker when nothing is picked,
@@ -202,7 +235,13 @@ export default function App() {
       setSelected(null);
       return;
     }
-    setSelected((cur) => (cur !== null && workers.some((w) => w.slot === cur) ? cur : workers[0].slot));
+    setSelected((cur) => {
+      const lastHold = cur === null ? null : (Object.entries(rememberedRef.current).find(([, slot]) => slot === cur)?.[0] ?? null);
+      const next = keepSelection(workers, cur, lastHold);
+      const row = workers.find((w) => w.slot === next);
+      if (row) rememberedRef.current = { ...rememberedRef.current, [holdMemoryKey(holdOf(row))]: row.slot };
+      return next;
+    });
   }, [workers]);
 
   const sendOrder = useCallback<SendOrder>((text, request) => {
@@ -237,32 +276,48 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      // Lancamento 2: in game the native sink closes on Esc (the page never
-      // saw the key, test 2026-09-14); this stays for the browser.
+      // Lancamento 2: with Prisma UI the native sink closes on Esc (the page
+      // never saw the key, test 2026-09-14). Magelight with escape capture
+      // hands Escape to the page instead, and so does a browser: the page names
+      // the key so the DLL logs "panel closed (Esc)" on either host.
       if (e.key === "Escape") {
-        HostBridge.closePanel();
+        HostBridge.closePanel("Esc");
         return;
       }
       if ((e.target as HTMLElement | null)?.closest("input, select, textarea, [contenteditable='true']")) return;
+      // F40 etapa 19 (D475): Magelight UI keeps the panel key from the DLL's input sink while
+      // the page has focus; the page closes on it there (never on Prisma UI, where the sink does).
+      if (isPanelHotkey(e, panelHotkey())) {
+        e.preventDefault();
+        HostBridge.closePanel("hotkey");
+        return;
+      }
       if (e.altKey || e.ctrlKey || e.metaKey) return;
       const n = Number(e.key);
       if (n >= 1 && n <= tabs.length) {
         setTab(tabs[n - 1]);
         return;
       }
+      // F40 etapa 17 (D458): up/down walk the workers of the chosen hold; left/right
+      // change the hold.
       if ((e.key === "ArrowDown" || e.key === "ArrowUp") && workers && workers.length > 0) {
         e.preventDefault();
-        const i = workers.findIndex((w) => w.slot === selected);
-        const step = e.key === "ArrowDown" ? 1 : -1;
-        const next = workers[(Math.max(i, 0) + step + workers.length) % workers.length];
-        setSelected(next.slot);
+        const next = stepWorkerInHold(workers, selected, e.key === "ArrowDown" ? 1 : -1);
+        if (next !== null) pickWorker(next);
+        return;
+      }
+      if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && workers && workers.length > 0) {
+        e.preventDefault();
+        const current = workers.find((w) => w.slot === selected);
+        pickHold(stepHold(workers, current ? holdOf(current) : null, e.key === "ArrowRight" ? 1 : -1));
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [tabs, workers, selected]);
+  }, [tabs, workers, selected, pickWorker, pickHold]);
 
   const worker = workers?.find((w) => w.slot === selected);
+  const chosenHold = worker ? holdOf(worker) : null;
 
   // Fase 30 (V061): a line about an order belongs to the worker it was given to and
   // to the state it was given in. Picking another worker, or the worker's state
@@ -286,7 +341,7 @@ export default function App() {
         <header className="hw-header">
           <div className="hw-brand">
             <span className="hw-brand-title">Honest Work</span>
-            <span className="hw-brand-sub">Workers of Skyrim{worker?.hold ? ` - ${worker.hold} Hold` : ""}</span>
+            <span className="hw-brand-sub">Workers of Skyrim{headerHold(tab, recruit, chosenHold ?? undefined) ? ` - ${headerHold(tab, recruit, chosenHold ?? undefined)} Hold` : ""}</span>
           </div>
           <nav className="hw-tabs" role="tablist">
             {tabs.map((t, i) => (
@@ -313,28 +368,23 @@ export default function App() {
             workers={workers}
             history={history}
             selected={selected}
-            poolSize={config?.workerPoolSize ?? 0}
             recruit={recruit}
             onSelect={(slot) => {
-              setSelected(slot);
+              pickWorker(slot);
               if (tab === "overview" || tab === "recruit") setTab("worker");
             }}
             onRecruit={() => setTab("recruit")}
           />
 
           <main className="hw-main">
+            {/* F40 etapa 17: the title, the hold bar and the answer stay put; only the page below scrolls. */}
+            <div className="hw-main-head">
             <div className="hw-page-head">
               <h1>{TAB_LABELS[tab]}</h1>
-              {(tab === "worker" || tab === "contracts") && <fieldset className="hw-worker-picker">
-                <legend>{tab === "contracts" ? "Assign to" : "Worker"}</legend>
-                {!workers?.length && <span className="hw-muted">No worker selected</span>}
-                <div className="hw-worker-options">
-                  {(workers ?? []).map(w => <label key={w.slot} className={`hw-worker-option${selected === w.slot ? " is-selected" : ""}`}>
-                    <input type="radio" name="hw-worker" value={w.slot} checked={selected === w.slot} onChange={() => setSelected(w.slot)} />
-                    <span>{w.name} - {capitalize(w.profession)} - {tierName(w.tier)}</span>
-                  </label>)}
-                </div>
-              </fieldset>}
+              {(tab === "worker" || tab === "contracts") && (
+                <HoldBar workers={workers} hold={chosenHold} selected={selected} legend={tab === "contracts" ? "Assign to" : "Worker"}
+                  onHold={pickHold} onWorker={pickWorker} />
+              )}
             </div>
             {answer && (
               <div className={`hw-answer is-${answer.kind}`} role="status" aria-live="polite">
@@ -345,10 +395,12 @@ export default function App() {
                 </button>
               </div>
             )}
+            </div>
+            <div className="hw-main-scroll">
             {!config && <p className="hw-muted hw-wait">Waiting for Honest Work data...</p>}
             {config && tab === "overview" && (
               <Overview config={config} workers={workers} history={history} onOpenWorker={(slot) => {
-                setSelected(slot);
+                pickWorker(slot);
                 setTab("worker");
               }} />
             )}
@@ -370,7 +422,8 @@ export default function App() {
                 config={config} worker={worker} sources={sourcesByHold[(worker?.hold || "Whiterun").toLowerCase()] ?? null} miningQuotes={quotesByHold[(worker?.hold || "Whiterun").toLowerCase()] ?? null} sendOrder={sendOrder} followers={followers}
               />
             )}
-            {config && tab === "recruit" && recruit && <RecruitView recruit={withoutHiding(recruit, hiding)} followers={followers} house={houses[-1]} onHire={hideCandidate} employed={workers ? workers.length : recruit.hired} sendOrder={sendOrder} />}
+            {config && tab === "recruit" && recruit && <RecruitView recruit={withoutHiding(recruit, hiding)} followers={followers} house={houses[-1]} onHire={hideCandidate} employed={recruitEmployed(workers, recruit)} sendOrder={sendOrder} />}
+            </div>
           </main>
         </div>
       </div>

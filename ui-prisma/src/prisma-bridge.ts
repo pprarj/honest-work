@@ -30,6 +30,7 @@
 // wrapped so a missing host never throws into the render tree.
 
 import { setTheme } from "./theme.ts";
+import { recruitSignedOff, type PanelHotkey } from "./model.ts";
 
 export interface HwTaskInfo {
   id: string;
@@ -54,6 +55,9 @@ export interface HwTaskInfo {
   // Fase 33 etapa 10 (F3): how many sources of this task the hold lists. 0 = "None here".
   // Absent from an older DLL (which dropped such a task from the list).
   holdSources?: number;
+  // F40 etapa 3B: the same count for every hold the DLL's registry lists, keyed by the hold
+  // lowercased, so a worker of The Pale is not shown the Whiterun count. Absent from an older DLL.
+  holdSourcesByHold?: Record<string, number>;
 }
 
 // Fase 17 (D168): one rung of a profession's tier ladder - what the tier asks
@@ -71,7 +75,12 @@ export interface HwTierInfo {
 }
 
 export interface HwInitPayload {
+  // F40 etapa 3B: read by the DLL from the worker pool quest (its alias count, the number
+  // Papyrus loops over); 0 when the quest could not be read, as in Papyrus.
   workerPoolSize: number;
+  // F40 etapa 3B: the holds the registry has sources for, as written in the data. Absent from an
+  // older DLL.
+  holds?: string[];
   tasks: HwTaskInfo[];
   // Absent from a DLL older than Fase 17: the ladder then draws no requirement.
   tiers?: HwTierInfo[];
@@ -105,9 +114,13 @@ export interface HwRecruitPayload {
   canHire: boolean;
   message: string;
   candidates: HwRecruitCandidate[];
+  // F40 etapa 14 (D442): the Hiring Agent's hold when the agent opened the panel (hired and cap
+  // are that hold's), "" on a hotkey opening. Absent from an older DLL.
+  hold?: string;
 }
 
 export const HW_RECRUIT_EVENT = "hw:recruit";
+export const HW_PANEL_HIDDEN_EVENT = "hw:panelHidden";
 
 // Fase 34 etapa 2 (D299): the "Your followers" section of the Recruit tab, pushed by
 // Papyrus (WOSK_Panel.SetFollowerList -> PrismaPanel.cpp SetFollowerList).
@@ -246,6 +259,8 @@ declare global {
     hwHistory?: (payload: HwHistoryPayload | null) => void;
     hwOutcome?: (payload: HwOutcome) => void;
     hwRecruit?: (payload: HwRecruitPayload | null) => void;
+    hwRecruitSignOff?: () => void;
+    hwPanelHidden?: () => void;
     hwFollowers?: (payload: HwFollowersPayload | null) => void;
     hwHireFollower?: (argument: string) => void;
     hwAssignGuard?: (argument: string) => void;
@@ -262,6 +277,7 @@ declare global {
     hwClosePanel?: (argument: string) => void;
     hwTheme?: (name: string) => void;
     hwThemeApplied?: (argument: string) => void;
+    hwHotkey?: (payload: PanelHotkey | null) => void;
   }
 }
 
@@ -315,6 +331,19 @@ window.hwRecruit = (payload: HwRecruitPayload | null) => {
   deliver<HwRecruitPayload | null>(HW_RECRUIT_EVENT, payload);
 };
 
+// D443: the hotkey opening (PrismaPanel.cpp TogglePanel). Nothing on screen yet: nothing to do,
+// the fresh list Papyrus sends on WOSK_PanelOpened is the first one.
+window.hwRecruitSignOff = () => {
+  const last = recruitSignedOff(remembered.get(HW_RECRUIT_EVENT) as HwRecruitPayload | null | undefined);
+  if (last) deliver<HwRecruitPayload | null>(HW_RECRUIT_EVENT, last);
+};
+
+// F40 etapa 18 (D470): the panel was hidden (PrismaPanel.cpp HidePanel). Not a state: it is
+// not kept for replay, the page only ends the agent's sign-on.
+window.hwPanelHidden = () => {
+  window.dispatchEvent(new CustomEvent(HW_PANEL_HIDDEN_EVENT));
+};
+
 window.hwFollowers = (payload: HwFollowersPayload | null) => {
   deliver<HwFollowersPayload | null>(HW_FOLLOWERS_EVENT, payload);
 };
@@ -349,6 +378,16 @@ window.hwTheme = (name: string) => {
   const fn = window.hwThemeApplied;
   if (typeof fn === "function") fn(JSON.stringify({ applied, asked }));
 };
+
+// F40 etapa 19 (D475): the panel key, sent by the DLL on every page load and when the settings
+// page changes it. Kept here, not in React state: the keydown handler reads it at the press.
+let hostHotkey: PanelHotkey | null = null;
+window.hwHotkey = (payload: PanelHotkey | null) => {
+  hostHotkey = payload && typeof payload === "object" ? payload : null;
+};
+export function panelHotkey(): PanelHotkey | null {
+  return hostHotkey;
+}
 
 function callHost(
   fnName: "hwIssueContract" | "hwIssueOccupied" | "hwCure" | "hwFire" | "hwPickUp" | "hwClosePanel" | "hwHireCandidate" | "hwHireFollower" | "hwAssignGuard" | "hwNote",
@@ -410,10 +449,9 @@ export const HostBridge = {
   note(text: string): void {
     callHost("hwNote", { text });
   },
-  closePanel(): void {
-    // C++ (OnClosePanel, PrismaPanel.cpp) ignores the argument - sent as
-    // an empty object only to keep the same "single JSON string argument"
-    // shape every other listener uses.
-    callHost("hwClosePanel", {});
+  closePanel(how?: "Esc" | "hotkey"): void {
+    // C++ (OnClosePanel, PrismaPanel.cpp) reads only "how": "Esc" and "hotkey" name the
+    // key in the close log line; the Close button sends an empty object.
+    callHost("hwClosePanel", how ? { how } : {});
   },
 };

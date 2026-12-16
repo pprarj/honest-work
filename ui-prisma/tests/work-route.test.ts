@@ -5,7 +5,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { durationText, firewoodTimingText, firewoodQuoteMatches, readFirewoodTiming, hoursLeftText, initialTabFor, stateLine, stateTone } from "../src/model.ts";
+import { blockedText, contractOffersEnabled, taskUnavailableInVersion, durationText, firewoodQuoteText, firewoodTimingText, firewoodQuoteMatches, readFirewoodTiming, hoursLeftText, initialTabFor, stateLine, stateTone } from "../src/model.ts";
 
 const quote = (out = "0.2", work = "0.9", back = "0.7") => ({
   action: "firewoodquote", slot: 1, code: "READY", number: 108,
@@ -21,8 +21,18 @@ export const capturedQuote = {
 test("captured DEFERRED outcome shows work and travel without using its legacy total", () => {
   assert.deepEqual(firewoodTimingText(capturedQuote), { work: "~54 game min", travel: "out ~17 game min; back ~17 game min" });
   assert.equal(readFirewoodTiming(capturedQuote.arg)?.destination, "Skyrim.esm|0x000FE2AF");
-  assert.equal(durationText({ id: "labor_firewood" } as any, undefined, capturedQuote), "~54 game min work");
+  assert.equal(durationText({ id: "labor_firewood" } as any, undefined, capturedQuote), "~87 game min (54 work + 33 travel)");
   assert.equal(firewoodQuoteMatches(capturedQuote, 0, "fw1"), true);
+});
+
+// Captured parts of run TS-20261210-221653-e9d3: Papyrus logged displayMinutes=78.
+test("the quote shows the promised total with its work and travel parts", () => {
+  const arg = "1643.283203|0.217371|0.850000|1.284743|fw1|breezehome|Skyrim.esm|0x000CDD7A||0.217371|work_route_v1";
+  assert.deepEqual(firewoodQuoteText({ arg }), { total: "~78 game min", split: "(51 work + 27 travel)" });
+  assert.equal(durationText({ id: "labor_firewood" } as any, undefined, { number: 78, arg }), "~78 game min (51 work + 27 travel)");
+  assert.deepEqual(firewoodQuoteText({ arg: arg.replace("|1.284743|", "||") }), { total: "unavailable", split: "" });
+  assert.deepEqual(firewoodQuoteText({ arg: arg.replace("|0.850000|", "||") }), { total: "~78 game min", split: "" });
+  assert.deepEqual(firewoodQuoteText(null), { total: "unavailable", split: "" });
 });
 
 test("version and structure fail independently from optional travel values", () => {
@@ -32,7 +42,7 @@ test("version and structure fail independently from optional travel values", () 
     capturedQuote.arg.replace("|Skyrim.esm|", "|broken|"),
     capturedQuote.arg.replace("|fw1|", "||"), ""]) {
     assert.equal(readFirewoodTiming(arg), null);
-    assert.equal(durationText({ id: "labor_firewood" } as any, undefined, { number: 87, arg }), "unavailable work");
+    assert.equal(durationText({ id: "labor_firewood" } as any, undefined, { number: 87, arg }), "unavailable");
   }
   for (const value of ["", "-1", "0", "NaN", "Infinity", "0x1", "1e309"]) {
     assert.deepEqual(firewoodTimingText(quote(value)), { work: "~54 game min", travel: "out unavailable; back ~42 game min" });
@@ -53,7 +63,7 @@ test("separate game-time work and asymmetric travel use the versioned bridge fie
   assert.equal(firewoodTimingText(quote("0.7")).work, firewoodTimingText(quote("0.2")).work);
   assert.equal(firewoodQuoteMatches(quote(), 1, "fw7"), true);
   assert.equal(firewoodQuoteMatches(quote(), 1, "fw6"), false);
-  assert.equal(durationText({ id: "labor_firewood" } as any, undefined, quote()), "~54 game min work");
+  assert.equal(durationText({ id: "labor_firewood" } as any, undefined, quote()), "~108 game min (54 work + 54 travel)");
 });
 
 test("zero, absent, expired and malformed fields never manufacture five minutes", () => {
@@ -74,4 +84,24 @@ test("preparing, finishing and expired returns remain selectable across reopenin
       assert.deepEqual(initialTabFor([row]), { tab: "worker", slot: 2 });
       assert.equal(stateLine(row).includes("~5 min"), false);
     }
+});
+
+test("worker hold gates new orders and route quotes while saved rows stay selectable", () => {
+  for (const hold of ["Hjaalmarch", "Falkreath"]) {
+    assert.equal(contractOffersEnabled(hold), false);
+    for (const task of ["iron", "herb_common", "labor_firewood", "labor_building_materials", "labor_sawlog"])
+      assert.equal(taskUnavailableInVersion(task, hold), true);
+    const saved = { slot: 5, name: "Saved worker", state: "Returning", hoursLeft: 0, hold, canIssue: false } as any;
+    assert.deepEqual(initialTabFor([saved]), { tab: "worker", slot: 5 });
+  }
+  assert.equal(taskUnavailableInVersion("labor_firewood", "WHITERUN"), false);
+  assert.equal(contractOffersEnabled("The Pale"), true);
+  for (const task of ["iron", "herb_common", "labor_firewood", "labor_building_materials", "labor_sawlog"])
+    assert.equal(taskUnavailableInVersion(task, "The Pale"), false);
+  assert.equal(taskUnavailableInVersion("labor_building_materials", "Whiterun"), true);
+  assert.equal(taskUnavailableInVersion("labor_sawlog", "Whiterun"), true);
+});
+
+test("regional hiring explains a missing source without offering a paid dead end", () => {
+  assert.equal(blockedText({ blocked: "hold_source" }), "No verified work source is available for this trade in this hold yet.");
 });

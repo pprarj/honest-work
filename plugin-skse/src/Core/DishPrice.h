@@ -35,10 +35,16 @@
 
 #include <cmath>
 #include <cstddef>
+#include <string_view>
 #include <vector>
 
 namespace HonestWork::Core::DishPrice
 {
+	inline int RankForResource(std::string_view a_resource, int a_rank)
+	{
+		return a_resource.starts_with("pale_") ? -1 : a_rank;
+	}
+
 	struct Rung
 	{
 		int minContracts = -1;     // contracts the task's minTier asks (-1: tier unknown)

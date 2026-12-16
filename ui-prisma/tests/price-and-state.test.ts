@@ -127,7 +127,9 @@ test("PST06 a tag for every reason, a generic one for an unknown reason", () => 
     ["OCCUPIED", "Held"],
     ["Unconfirmed", "Unchecked"],
     ["depleted", "Worked out"],
-    ["NONE", "None here"],
+    // F40 etapa 19: a task with no source in the hold leaves the page; a NONE that reaches
+    // a shown task is a source that cannot take work now.
+    ["NONE", "Unavailable"],
     ["SOMETHING_NEW", "Unknown"],
   ];
   for (const [reason, label] of reasons) {
@@ -150,10 +152,11 @@ test("PST08 the id matches without case: iron and silver kept their tag", () => 
   assert.equal(rowFor(index, task({ id: "MINE_IRON" }))?.veins, 3);
 });
 
-test("PST09 holdSources 0 gives the task its own None here row, no source disables the button", () => {
+test("PST09 holdSources 0 gives the task its own NONE row, no source disables the button", () => {
   const index = sourceIndex([]);
   const synthesized = rowFor(index, task({ holdSources: 0 }));
-  assert.equal(sourceTag(synthesized)?.label, "None here");
+  assert.equal(synthesized?.reason, "NONE");
+  assert.equal(sourceTag(synthesized)?.label, "Unavailable");
   assert.equal(noSource(synthesized), true);
   // No row and no holdSources (an older DLL): nothing is invented.
   assert.equal(rowFor(index, task()), undefined);

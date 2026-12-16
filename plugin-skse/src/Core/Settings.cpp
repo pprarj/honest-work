@@ -31,6 +31,66 @@ namespace HonestWork::Core::Settings
 		}
 	}
 
+	const char* ClosePanelReason(std::string_view a_argument)
+	{
+		if (a_argument.find("\"how\":\"Esc\"") != std::string_view::npos) {
+			return "Esc";
+		}
+		if (a_argument.find("\"how\":\"hotkey\"") != std::string_view::npos) {
+			return "hotkey";
+		}
+		return "close button";
+	}
+
+	bool PageClosesOnHotkey(std::string_view a_hostName)
+	{
+		return a_hostName == "Magelight UI";
+	}
+
+	std::uint32_t WindowsScanCode(std::uint32_t a_code)
+	{
+		return a_code >= 0x80 ? (0xE000u | (a_code & 0x7Fu)) : a_code;
+	}
+
+	std::string PageHotkeyJson(std::uint32_t a_code, std::uint32_t a_mask, std::uint32_t a_vk,
+		bool a_pageCloses, std::string_view a_hostName)
+	{
+		const auto quoted = [](std::string_view a_text) {
+			std::string out = "\"";
+			for (const char c : a_text) {
+				if (c == '"' || c == '\\') {
+					out += '\\';
+					out += c;
+				} else if (static_cast<unsigned char>(c) >= 0x20 && static_cast<unsigned char>(c) < 0x7F) {
+					out += c;
+				}
+			}
+			return out + "\"";
+		};
+		const auto flag = [](bool a_on) { return a_on ? "true" : "false"; };
+		std::string json = "{\"scan\":" + std::to_string(a_code);
+		json += ",\"vk\":" + std::to_string(a_vk);
+		json += ",\"key\":" + quoted(ScanCodeName(a_code));
+		json += std::string(",\"ctrl\":") + flag((a_mask & Modifier::kCtrl) != 0);
+		json += std::string(",\"shift\":") + flag((a_mask & Modifier::kShift) != 0);
+		json += std::string(",\"alt\":") + flag((a_mask & Modifier::kAlt) != 0);
+		json += std::string(",\"pageCloses\":") + flag(a_pageCloses);
+		json += ",\"host\":" + quoted(a_hostName) + "}";
+		return json;
+	}
+
+	bool PageCloseGuardDrops(PageCloseGuard& a_guard, double a_now, float a_value, bool a_isTouch)
+	{
+		if (!a_guard.armed) {
+			return false;
+		}
+		if (a_now - a_guard.armedAt > kPageCloseGuardSeconds || a_value <= 0.0f) {
+			a_guard.armed = false;
+			return false;
+		}
+		return a_isTouch;
+	}
+
 	const char* TextEntrySource(const TextEntrySignals& a_signals)
 	{
 		if (a_signals.consoleOpen) {

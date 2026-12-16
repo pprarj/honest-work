@@ -138,6 +138,67 @@ namespace
 	}
 
 	// Fase 18 conserto 3 (D208): the touch is the release -> pressed transition.
+	void TestClosePanelReason()
+	{
+		const auto why = [](const char* a) { return std::string(S::ClosePanelReason(a)); };
+		CHECK(why("{\"how\":\"Esc\"}") == "Esc");  // the page received Escape (Magelight capture)
+		CHECK(why("{}") == "close button");          // the Close button
+		CHECK(why("") == "close button");
+		CHECK(why("{\"how\":\"Escape\"}") == "close button");  // only the exact name counts
+		CHECK(why("{\"how\":\"hotkey\"}") == "hotkey");  // F40 etapa 19: the page closed on the panel key
+		CHECK(why("{\"how\":\"Hotkey\"}") == "close button");
+	}
+
+	// F40 etapa 19 (D475): the page closes on the panel key only under Magelight UI.
+	void TestPageHotkey()
+	{
+		CHECK(S::PageClosesOnHotkey("Magelight UI"));
+		CHECK(!S::PageClosesOnHotkey("Prisma UI"));
+		CHECK(!S::PageClosesOnHotkey(""));
+		CHECK(S::WindowsScanCode(0x23) == 0x23);       // H
+		CHECK(S::WindowsScanCode(0xC8) == 0xE048);     // up arrow, extended
+		CHECK(S::WindowsScanCode(0x9C) == 0xE01C);     // keypad Enter
+		CHECK(S::PageHotkeyJson(0x23, 0, 0x48, true, "Magelight UI") ==
+			  "{\"scan\":35,\"vk\":72,\"key\":\"H\",\"ctrl\":false,\"shift\":false,\"alt\":false,"
+			  "\"pageCloses\":true,\"host\":\"Magelight UI\"}");
+		const auto both = S::PageHotkeyJson(0x23, S::Modifier::kCtrl | S::Modifier::kAlt, 0x48, false, "Prisma UI");
+		CHECK(both.find("\"ctrl\":true,\"shift\":false,\"alt\":true,\"pageCloses\":false") != std::string::npos);
+		// Every key name the settings page can give stays a valid JSON string.
+		for (std::uint32_t code = 1; code < 0x100; ++code) {
+			const auto json = S::PageHotkeyJson(code, 0, 0, true, "x");
+			const auto at = json.find("\"key\":\"") + 7;
+			const auto end = json.find("\",\"ctrl\"");
+			CHECK(end != std::string::npos && end >= at);
+			for (auto i = at; i < end; ++i) {
+				const char c = json[i];
+				CHECK(static_cast<unsigned char>(c) >= 0x20 && static_cast<unsigned char>(c) < 0x7F);
+				CHECK(c != '"');  // a quote only ever comes escaped, and the escape skips it below
+				if (c == '\\') {
+					CHECK(i + 1 < end && (json[i + 1] == '"' || json[i + 1] == '\\'));
+					++i;
+				}
+			}
+		}
+	}
+
+	// F40 etapa 19 (D475): the press that closed the panel from the page does not
+	// reopen it when the keyboard comes back to the sink.
+	void TestPageCloseGuard()
+	{
+		S::PageCloseGuard g;
+		CHECK(!S::PageCloseGuardDrops(g, 10.0, 1.0f, true));  // not armed: a touch is a touch
+		g = { true, 10.0 };
+		CHECK(S::PageCloseGuardDrops(g, 10.2, 1.0f, true));   // still down, first frame seen: dropped
+		CHECK(g.armed);
+		CHECK(!S::PageCloseGuardDrops(g, 10.3, 1.0f, false)); // a repeat frame is not a touch anyway
+		CHECK(!S::PageCloseGuardDrops(g, 10.4, 0.0f, false)); // the release disarms
+		CHECK(!g.armed);
+		CHECK(!S::PageCloseGuardDrops(g, 10.5, 1.0f, true));  // the next press opens
+		g = { true, 10.0 };
+		CHECK(!S::PageCloseGuardDrops(g, 10.0 + S::kPageCloseGuardSeconds + 0.1, 1.0f, true));  // too late to be the same press
+		CHECK(!g.armed);
+	}
+
 	void TestKeyTouch()
 	{
 		using E = S::KeyEdge;
@@ -331,7 +392,7 @@ namespace
 		CHECK(CF::Read(path, config, error, warnings));
 		CHECK(error.empty());
 		CHECK(warnings.empty());
-		CHECK(config.hotkeyOpenPanel == 0x23);
+		CHECK(config.hotkeyOpenPanel == 35);
 		CHECK(config.hotkeyModifiers == S::Modifier::kNone);  // no key: none
 		CHECK(config.palette == "frost");                      // no key: frost
 		CHECK(config.logLevel == "info");
@@ -386,6 +447,39 @@ namespace
 		CHECK(!CF::Read((TempDir() / "does-not-exist.toml").string(), config, error, warnings));
 		CHECK(!error.empty());
 		CHECK(config.hotkeyOpenPanel == 0x23);  // untouched defaults
+		CHECK(error.find("could not open") != std::string::npos);
+		CHECK(error.find("could not parse") == std::string::npos);
+	}
+
+	// A malformed file and a missing one used to share "could not parse";
+	// the parse error now carries the parser's line and column.
+	void TestMalformedFile()
+	{
+		const auto path = WriteText("malformed.toml", "[hotkeys]\nopen_panel = = 35\n");
+		Config config;
+		std::string error;
+		std::vector<std::string> warnings;
+		CHECK(!CF::Read(path, config, error, warnings));
+		CHECK(error.find("could not parse") != std::string::npos);
+		CHECK(error.find("could not open") == std::string::npos);
+		CHECK(error.find('\n') == std::string::npos);  // one log line
+		CHECK(error.find("2") != std::string::npos);     // names line 2
+		CHECK(config.hotkeyOpenPanel == 35);
+	}
+
+	// The config is looked up beside the executable, whatever the working
+	// directory is.
+	void TestBesideExecutable()
+	{
+		const auto path = CF::BesideExecutable(std::filesystem::path(L"C:/Games/Skyrim/SkyrimSE.exe"),
+			"Data/SKSE/Plugins/HonestWork.toml");
+		CHECK(path == std::filesystem::path(L"C:/Games/Skyrim/Data/SKSE/Plugins/HonestWork.toml"));
+		CHECK(path.filename() == std::filesystem::path(L"HonestWork.toml"));
+		CHECK(path.parent_path().parent_path().parent_path().parent_path() ==
+			  std::filesystem::path(L"C:/Games/Skyrim"));
+		const auto text = CF::PathText(path);
+		CHECK(text.find("SkyrimSE.exe") == std::string::npos);
+		CHECK(text.size() > 15 && text.substr(text.size() - 15) == "HonestWork.toml");
 	}
 
 	void TestRoundTrip()
@@ -435,13 +529,18 @@ namespace
 
 int RunChopPermitTests();
 int RunPanelHostTests();
+int RunInitPayloadTests();
 
 int main()
 {
     g_failed += RunChopPermitTests();
     g_failed += RunPanelHostTests();
+    g_failed += RunInitPayloadTests();
 	TestModifierRule();
 	TestTextEntry();
+	TestClosePanelReason();
+	TestPageHotkey();
+	TestPageCloseGuard();
 	TestKeyTouch();
 	TestScanCodes();
 	TestHotkeyText();
@@ -453,6 +552,8 @@ int main()
 	TestNewToml();
 	TestBadValues();
 	TestMissingFile();
+	TestMalformedFile();
+	TestBesideExecutable();
 	TestRoundTrip();
 	std::printf("HonestWorkTests: %d passed, %d failed\n", g_passed, g_failed);
 	return g_failed == 0 ? 0 : 1;

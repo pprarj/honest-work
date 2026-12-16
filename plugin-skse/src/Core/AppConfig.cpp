@@ -16,12 +16,24 @@ namespace HonestWork::Core::AppConfig
 	{
 		Config g_config;
 
-		// Deploy path: Data/SKSE/Plugins/HonestWork.toml
-		// ("SKSE\Plugins\" plural, mirrors Data\).
-		// Relative to the process working directory, same convention
-		// as other SKSE plugins (skse64_loader.exe launches with the Skyrim installation folder as cwd). Under MO2 the
-		// write lands in the overwrite folder, which is normal.
-		constexpr auto kConfigPath = "Data/SKSE/Plugins/HonestWork.toml";
+		// Deploy path: Data/SKSE/Plugins/HonestWork.toml ("SKSE\Plugins\"
+		// plural, mirrors Data\). Resolved beside SkyrimSE.exe, not against the
+		// working directory: every archived HonestWork.log up to F40 reads "could
+		// not parse" for a file that parses, because the relative path was opened
+		// from a working directory that is not the install folder (the cause is
+		// inferred - the old message did not tell a missing file from a bad one).
+		// Under MO2 the write lands in the overwrite folder, which is normal.
+		constexpr auto kConfigRelative = "Data/SKSE/Plugins/HonestWork.toml";
+
+		std::filesystem::path ConfigPath()
+		{
+			wchar_t executable[MAX_PATH]{};
+			const auto length = ::GetModuleFileNameW(nullptr, executable, MAX_PATH);
+			if (length == 0 || length >= MAX_PATH) {
+				return std::filesystem::path(kConfigRelative);
+			}
+			return ConfigFile::BesideExecutable(executable, kConfigRelative);
+		}
 	}
 
 	void Load()
@@ -29,11 +41,13 @@ namespace HonestWork::Core::AppConfig
 		Config config;
 		std::string error;
 		std::vector<std::string> warnings;
-		if (!ConfigFile::Read(kConfigPath, config, error, warnings)) {
+		const auto path = ConfigPath();
+		if (!ConfigFile::Read(path, config, error, warnings)) {
 			spdlog::warn("AppConfig: {} - using built-in defaults.", error);
 			g_config = Config{};
 			return;
 		}
+		spdlog::info("AppConfig: read '{}'.", ConfigFile::PathText(path));
 		for (const auto& line : warnings) {
 			spdlog::warn("AppConfig: {}", line);
 		}
@@ -47,7 +61,7 @@ namespace HonestWork::Core::AppConfig
 	bool SaveToFile()
 	{
 		std::string error;
-		if (!ConfigFile::Write(kConfigPath, g_config, error)) {
+		if (!ConfigFile::Write(ConfigPath(), g_config, error)) {
 			spdlog::error("AppConfig::SaveToFile: {}.", error);
 			return false;
 		}

@@ -5,20 +5,9 @@
 
 import type { HwHistoryPayload, HwTaskInfo, HwWorkerRow } from "./prisma-bridge";
 import { parseJournalLine, sameId, stateTone } from "./model";
+import { contractPhoto } from "./contract-photos";
 
-const PHOTOS: Record<string, string> = {
-  labor_firewood: "firewood", iron: "iron", corundum: "corundum",
-  silver: "silver", quicksilver: "quicksilver", orichalcum: "orichalcum",
-  labor_quarry_stone: "quarry-stone", labor_clay_deposit: "clay-deposit",
-  herb_common: "herb-common", herb_tundra: "herb-tundra", herb_rare: "herb-rare",
-  hunt_small: "hunt-small",
-  cook_simple: "cooking", cook_stew: "cooking", cook_fine: "cooking", cook_feast: "cooking",
-};
-
-export function contractPhoto(id: string): string | undefined {
-  const name = PHOTOS[id.toLowerCase()];
-  return name ? `./images/${name}.jpg` : undefined;
-}
+export { contractPhoto };
 
 // The host journal identifies people by name. Ambiguous names never select a
 // photo; unknown assignments keep the same unillustrated state as the catalog.

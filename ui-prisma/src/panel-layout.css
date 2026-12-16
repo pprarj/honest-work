@@ -20,16 +20,34 @@
 .hw-close { font-family: var(--font-text); text-transform: none; letter-spacing: 0; font-size: .9rem; padding-right: 0; }
 .hw-body { display: block; padding-top: 0; overflow: hidden; }
 .hw-side { display: none; }
-.hw-main { height: 100%; padding: 1.7rem 0 2rem; }
-.hw-page-head { display: flex; flex-wrap: wrap; gap: 1rem 2rem; align-items: center; justify-content: space-between; margin-bottom: 1.3rem; }
+/* F40 etapa 17 (D458): the page head (title, hold bar, worker strip, answer) does not
+ * scroll; only .hw-main-scroll does, so nothing passes under the translucent header. */
+.hw-main { height: 100%; padding: 1.7rem 0 0; display: flex; flex-direction: column; overflow: hidden; }
+.hw-main-head { flex: none; }
+.hw-main-scroll { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 2rem; padding-right: .3rem; }
+.hw-page-head { display: flex; flex-wrap: wrap; gap: 1rem 2rem; align-items: flex-start; justify-content: space-between; margin-bottom: 1.3rem; }
 .hw-page-head h1 { font: 600 2.65rem/1.1 var(--font-title); margin: 0; }
-.hw-worker-picker { flex: 0 1 42rem; min-width: 0; max-width: 100%; margin: 0; padding: 0; border: 0; color: var(--text-dim); font-size: .9rem; }
-.hw-worker-picker legend { padding: 0; margin-bottom: .45rem; }
-.hw-worker-options { display: flex; flex-wrap: wrap; gap: .5rem; }
-.hw-worker-option { display: flex; flex: 1 1 12rem; align-items: flex-start; gap: .6rem; min-width: 0; padding: .5rem .65rem; color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); cursor: pointer; }
-.hw-worker-option.is-selected { border-color: var(--accent); }
-.hw-worker-option input { flex: 0 0 auto; margin: .2rem 0 0; accent-color: var(--accent); }
-.hw-worker-option span { overflow-wrap: anywhere; }
+.hw-hold-nav { flex: 0 1 60rem; min-width: 0; max-width: 100%; display: flex; flex-direction: column; gap: .7rem; }
+.hw-hold-bar { display: flex; flex-wrap: wrap; gap: .5rem; }
+.hw-hold-button { display: inline-flex; align-items: center; gap: .55rem; min-width: 0; max-width: 100%; padding: .45rem .75rem; color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); font: 600 .95rem/1.2 var(--font-text); cursor: pointer; }
+.hw-hold-button:hover { color: var(--accent); }
+.hw-hold-button.is-selected { border-color: var(--accent); color: var(--accent); }
+.hw-hold-name { overflow-wrap: anywhere; }
+.hw-hold-count { color: var(--text-dim); font-weight: 400; }
+.hw-hold-dots { display: inline-flex; gap: .25rem; }
+.hw-worker-strip { margin: 0; padding: 0; border: 0; min-width: 0; color: var(--text-dim); font-size: .9rem; }
+.hw-worker-strip legend { padding: 0; margin-bottom: .45rem; }
+.hw-worker-cards { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: .5rem; }
+.hw-worker-card { display: grid; grid-template-columns: auto minmax(0,1fr); column-gap: .6rem; row-gap: .2rem; align-items: start; min-width: 0; padding: .55rem .7rem; color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); cursor: pointer; }
+.hw-worker-card.is-selected { border-color: var(--accent); }
+.hw-worker-card input { grid-row: 1 / span 3; margin: .2rem 0 0; accent-color: var(--accent); }
+.hw-worker-card-name { font-weight: 600; overflow-wrap: anywhere; }
+.hw-worker-card-trade { color: var(--text-dim); font-size: .8rem; overflow-wrap: anywhere; }
+.hw-worker-card .hw-state-card { display: flex; align-items: flex-start; gap: .4rem; font-size: .8rem; min-width: 0; }
+.hw-worker-card .hw-state-card .hw-dot { flex: none; margin-top: .3rem; }
+.hw-worker-card .hw-state-card .hw-live-text { display: block; max-height: 2.6em; white-space: normal; overflow: hidden; overflow-wrap: anywhere; text-overflow: clip; line-height: 1.3; }
+.hw-overview-hold + .hw-overview-hold { margin-top: 1rem; }
+.hw-overview-hold-title { font: 600 1rem/1.2 var(--font-title); margin: 0 0 .4rem; }
 :is(button,select,input):focus-visible, .hw-table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .hw-view { gap: 1.25rem; }
 .hw-card { padding: 1.6rem; border: 1px solid var(--line-strong); border-radius: 0; box-shadow: none; }
@@ -88,12 +106,18 @@
 .hw-band-state { font-size: .75rem; flex-basis: 100%; margin-left: 0; }
 .hw-band-tasks { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-content: start; gap: .5rem; margin: 0; }
 .hw-band-tasks > :only-child { grid-column: 1 / -1; }
+/* F40 etapa 19 (D474): the line of a tier the hold offers nothing at. */
+.hw-band-empty { margin: .25rem 0 0; font-size: .8rem; }
+.hw-band-tasks:empty { display: none; }
 .hw-node { padding: .7rem .5rem; min-height: 6rem; min-width: 0; display: flex; flex-direction: column; justify-content: end; text-align: left; border: 1px solid var(--line-strong); background: #2f2c24; color: #fff0d7; border-radius: .2rem; }
 .hw-node.is-locked { opacity: 1; }
 .hw-node.is-selected { border-color: var(--accent); box-shadow: inset 0 -3px var(--accent); }
 .hw-node-name { font: 600 .95rem/1.18 var(--font-text); color: inherit; }
+/* F40 etapa 18 (D469): the name sits on a dark plate of its own, so a bright spot of the
+   picture beside it (the clay deposit) does not read as part of the name. */
+.hw-node-name { align-self: flex-start; max-width: 100%; padding: .1rem .6rem .1rem .3rem; background: rgba(24, 21, 16, .78); border-radius: .15rem; }
 .hw-node-meta { display: block; font-size: .75rem; margin-top: .3rem; }
-.hw-node-hours { color: #fff0d7; display: block; }
+.hw-node-hours { color: #fff0d7; display: block; white-space: normal; }
 .hw-node .hw-tag { margin-top: .3rem; font-size: .7rem; background: #15130dcc; color: #fff0d7; }
 .hw-node-hint { color: #fff0d7; font-size: .72rem; }
 .hw-contract-feature .hw-price-help { font-size: .8rem; margin-block: .8rem; color: var(--text-dim); }
@@ -141,7 +165,8 @@
   .hw-contract-picture { min-height: 15rem; }
   .hw-view-worker > .hw-columns-wide > .hw-orders { grid-column: 1; grid-row: auto; }
   .hw-page-head h1 { font-size: 2rem; }
-  .hw-worker-picker { flex-basis: 100%; }
+  .hw-hold-nav { flex-basis: 100%; }
+  .hw-worker-cards { grid-template-columns: minmax(0,1fr); }
   .hw-figures { grid-template-columns: 1fr; }
   .hw-figure + .hw-figure { border-left: 0; border-top: 1px solid var(--line-strong); }
 }

@@ -135,7 +135,9 @@ export function RecruitView({ recruit, followers, employed, house, sendOrder, on
   // Fase 26: the count follows the live worker list (pushed on every state
   // change); recruit.hired is only what the list said when it was pushed.
   const hired = employed;
-  const full = hired >= recruit.cap;
+  // D442: the cap is the agent's hold's; with no hold named (hotkey) the count is every
+  // worker and says nothing about a cap, so the hold Papyrus counted decides.
+  const full = recruit.hold ? hired >= recruit.cap : recruit.hired >= recruit.cap;
   // D184: only the panel the Hiring Agent opened can hire.
   const canHire = recruit.canHire === true;
   const [filter, setFilter] = useState("");
@@ -155,7 +157,7 @@ export function RecruitView({ recruit, followers, employed, house, sendOrder, on
           </div>
           <div className="hw-small-figure">
             <span className="hw-small-value">
-              {hired} / {recruit.cap}
+              {recruit.hold ? `${hired} / ${recruit.cap}` : hired}
             </span>
             <span className="hw-small-label">Workers employed</span>
           </div>

@@ -47,6 +47,8 @@ namespace HonestWork::UI
         static void MagelightMessage(MAGELIGHT_API::ViewId view, const char* text, void* user);
         static void Event(const MAGELIGHT_API::EventData* event, void* user);
         static void PrismaReady(PrismaView view);
+        bool MagelightUsable() const;
+        bool CreateMagelightView();
         void Receive(std::size_t slot, const char* text, bool magelight);
         void DomReady(PrismaView view);
         void Lost(const char* why);

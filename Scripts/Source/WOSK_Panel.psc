@@ -10,13 +10,16 @@ ScriptName WOSK_Panel Hidden
 ; price live in StorageUtil, which the DLL cannot read - and the DLL draws it.
 ; Both calls only queue work for the main thread; neither waits for the view.
 
-Function SetRecruitList(string[] asNames, string[] asProfessions, string[] asTiers, Int[] aiPrices, Int[] aiSpots, string[] asPlaces, Int aiCount, Int aiHired, Int aiCap, Int aiCanHire, string asMessage, string[] asBlocked) global native
+Function SetRecruitList(string[] asNames, string[] asProfessions, string[] asTiers, Int[] aiPrices, Int[] aiSpots, string[] asPlaces, Int aiCount, Int aiHired, Int aiCap, Int aiCanHire, string asMessage, string[] asBlocked, string asHold) global native
 ; The first aiCount entries of each array are one candidate each. asPlaces
 ; (D161, Fase 16) is where each candidate stands, for the row. aiCanHire
 ; (D184, Fase 18) is 1 when the panel open now came from the recruiter's
 ; dialogue, else 0: the page shows the pool either way and hires only with 1.
 ; Fase 33 etapa 10: asBlocked is, per candidate, the id of the rule that stops the hire
 ; ("COOK_HOLD": the hold already has a cook) or ""; the page words it and greys the card.
+; F40 etapa 14 (D442): asHold is the Hiring Agent's hold when the agent opened the panel
+; (aiHired and aiCap are that hold's), "" on a hotkey opening; the page counts and names
+; only that hold.
 
 ; Fase 34 etapa 2 (D299): the "Your followers" section of the Recruit tab. The first aiCount
 ; entries of each array are one follower each. asRefused is the id of the rule that refuses

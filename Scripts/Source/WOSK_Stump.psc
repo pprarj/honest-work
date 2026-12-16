@@ -58,6 +58,9 @@ string Function HouseOfHome(ObjectReference akHome) global
     if !akHome
         return ""
     endIf
+    if akHome == WOSK_ControllerScript.RegionalMarker("The Pale", 1)
+        return "windpeak_inn"
+    endIf
     if akHome == WOSK_PlayerHouse.HomeMarker("breezehome")
         return "breezehome"
     endIf
@@ -101,6 +104,7 @@ EndFunction
 
 ; Select from the exterior door coordinates without resolving any candidate reference.
 ; The return value is the winning row, or -1. The distance belongs to that row even if it cannot resolve.
+; TODO-VERIFY: 0876E1 (Skyrim.esm) - Windpeak Inn chopping block reference read offline; not yet confirmed in game.
 Int Function SelectBlock(ObjectReference akHome, Float[] afDistance) global
     string file = DataFile()
     string house = HouseOfHome(akHome)
@@ -123,7 +127,7 @@ Int Function SelectBlock(ObjectReference akHome, Float[] afDistance) global
     Float bestD = 0.0
     Int i = 0
     while i < n
-        if JsonUtil.StringListGet(file, "stumpspace", i) == space
+        if JsonUtil.StringListGet(file, "stumpspace", i) == space && (house != "windpeak_inn" || JsonUtil.IntListGet(file, "stumpformid", i) == 0x0876E1)
             Float x = JsonUtil.FloatListGet(file, "stumpx", i)
             Float y = JsonUtil.FloatListGet(file, "stumpy", i)
             Float dx = x - ax
@@ -167,6 +171,7 @@ string Function ChoiceProblem(Int aiChoice) global
     return ""
 EndFunction
 
+; TODO-VERIFY: 0876E1, 0A91BF (Skyrim.esm) - chopping block reference and snowy base read offline; not yet confirmed in game.
 string Function BlockProblem(Int aiChoice) global
     string problem = ChoiceProblem(aiChoice)
     if problem != ""
@@ -186,17 +191,32 @@ string Function BlockProblem(Int aiChoice) global
     if !BlockBase()
         return "block_base_unavailable"
     endIf
-    if blockRef.GetBaseObject() != BlockBase()
+    if blockRef.GetBaseObject() != BlockBase() && !(JsonUtil.IntListGet(DataFile(), "stumpformid", aiChoice) == 0x0876E1 && blockRef.GetBaseObject() == Game.GetFormFromFile(0x0A91BF, "Skyrim.esm"))
         return "wrong_base"
     endIf
     WorldSpace expected = PO3_SKSEFunctions.GetFormFromEditorID(JsonUtil.StringListGet(DataFile(), "stumpspace", aiChoice)) as WorldSpace
     if !expected || blockRef.GetWorldSpace() != expected
         return "wrong_world"
     endIf
-    if Math.abs(blockRef.GetPositionX() - JsonUtil.FloatListGet(DataFile(), "stumpx", aiChoice)) > 1.0 || Math.abs(blockRef.GetPositionY() - JsonUtil.FloatListGet(DataFile(), "stumpy", aiChoice)) > 1.0
+    ; F40 etapa 17 (D461): a later plugin may nudge the same block (a landscape
+    ; overhaul moved 0876E1 by about 118 units). Within MOVED_BLOCK_TOLERANCE in the
+    ; same world it is the same block; past it the data no longer describes it.
+    Float dx = blockRef.GetPositionX() - JsonUtil.FloatListGet(DataFile(), "stumpx", aiChoice)
+    Float dy = blockRef.GetPositionY() - JsonUtil.FloatListGet(DataFile(), "stumpy", aiChoice)
+    Float offset = Math.sqrt(dx * dx + dy * dy)
+    if offset > MovedBlockTolerance()
         return "moved_destination"
     endIf
+    if offset > 1.0
+        Debug.Trace("WOSK_Stump: STUMP-MOVED-ACCEPTED chosen=" + JsonUtil.StringListGet(DataFile(), "stumplabel", aiChoice) + " offset=" + offset + " tolerance=" + MovedBlockTolerance())
+    endIf
     return ""
+EndFunction
+
+; ASSUMPTION: 256 units (about 3.6 m) keeps a nudged block and refuses a
+; different one; a block is never placed that close to another of its kind here.
+Float Function MovedBlockTolerance() global
+    return 256.0
 EndFunction
 
 ObjectReference Function ResolveBlock(Int aiChoice, Bool abTrace = true) global
@@ -225,8 +245,17 @@ EndFunction
 
 ; Find the real exterior side of a home door and cross-check it against the door
 ; anchor. No invented world or Z coordinate is used to cross the interior boundary.
+; TODO-VERIFY: 017636, 013D41 (Skyrim.esm) - Windpeak Inn door pair read offline; not yet confirmed in game.
 ObjectReference Function ExteriorOfHome(ObjectReference akHome) global
     if !akHome
+        return None
+    endIf
+    if HouseOfHome(akHome) == "windpeak_inn"
+        ObjectReference outside = Game.GetFormFromFile(0x017636, "Skyrim.esm") as ObjectReference
+        ObjectReference insideDoor = Game.GetFormFromFile(0x013D41, "Skyrim.esm") as ObjectReference
+        if outside && insideDoor && PO3_SKSEFunctions.GetDoorDestination(outside) == insideDoor && PO3_SKSEFunctions.GetDoorDestination(insideDoor) == outside && insideDoor.GetParentCell() == akHome.GetParentCell()
+            return outside
+        endIf
         return None
     endIf
     if IsHallHome(akHome)
@@ -420,6 +449,7 @@ EndFunction
 ; A request is not a grant. The native journal serializes reference/worker/
 ; ticket and marshals ownership writes to the game thread. An applying consumer
 ; pins the ticket across its package/link calls, including cancellation in flight.
+; TODO-VERIFY: 000235E2 (Skyrim.esm) - package read offline; not yet confirmed in game.
 Function Use(Actor akWorker, ObjectReference akBlock) global
     if !akWorker || !akBlock
         return
@@ -435,6 +465,9 @@ Function Use(Actor akWorker, ObjectReference akBlock) global
     if permit <= 0 || !WOSK_Native.BeginChopApply(permit)
         return
     endIf
+    ; F40: keep travel until the native grant is pinned. An unloaded target
+    ; or a pending/refused request must not release the worker to his home AI.
+    ActorUtil.RemovePackageOverride(akWorker, Game.GetFormFromFile(0x000235E2, "Skyrim.esm") as Package)
     StorageUtil.SetFormValue(akWorker, "WOSK_CutLinked", akBlock)
     WOSK_Native.SetLinkedRef(akWorker, akBlock, Game.GetFormFromFile(0x0005D5E7, "Skyrim.esm") as Keyword)
     ActorUtil.RemovePackageOverride(akWorker, pack)
@@ -580,42 +613,37 @@ Float[] Function EstimateRoute(ObjectReference akOrigin, ObjectReference akHome,
         return result
     endIf
     Float outDistance = -1.0
+    string outBasis = "origin"
     string file = DataFile()
     WorldSpace routeSpace = PO3_SKSEFunctions.GetFormFromEditorID(JsonUtil.StringListGet(file, "stumpspace", choice)) as WorldSpace
     if akOrigin && routeSpace && akOrigin.GetWorldSpace() == routeSpace
         Float dx = akOrigin.GetPositionX() - JsonUtil.FloatListGet(file, "stumpx", choice)
         Float dy = akOrigin.GetPositionY() - JsonUtil.FloatListGet(file, "stumpy", choice)
         outDistance = Math.sqrt(dx * dx + dy * dy)
-    elseIf akOrigin && akHome && akOrigin.GetParentCell() && akOrigin.GetParentCell() == akHome.GetParentCell()
-        ; The reviewed home-door anchor supplies the exterior part only. Indoor
-        ; access, detours and loading are unmeasured, not invented margins.
+    else
+        ; F40 etapa 15 (D454): from anywhere else (the home's cell, or an
+        ; interior that is not it) the way out is taken as the way back: the
+        ; reviewed home-door anchor to the block. A leg left out of the promise
+        ; was an hour the player was not told about.
         outDistance = distance[0]
-    endIf
-    GlobalVariable timeScaleGlobal = Game.GetFormFromFile(0x0000003A, "Skyrim.esm") as GlobalVariable
-    Float timeScaleValue = -1.0
-    if timeScaleGlobal
-        timeScaleValue = timeScaleGlobal.GetValue()
+        outBasis = "home_anchor"
     endIf
     result[1] = outDistance
     result[6] = distance[0]
-    result[2] = WOSK_WorkerState.TravelHours(outDistance, Param("walkunitspersecond", 150.0), timeScaleValue)
-    result[5] = WOSK_WorkerState.TravelHours(distance[0], Param("walkunitspersecond", 150.0), timeScaleValue)
-    ; An incident still needs a positive planning horizon. Unknown travel adds
-    ; nothing to this horizon and remains explicitly unknown in the quote.
-    result[4] = afWork
-    if result[2] >= 0.0
-        result[4] = result[4] + result[2]
-    endIf
-    if result[5] >= 0.0
-        result[4] = result[4] + result[5]
-    endIf
-    Debug.Trace("WOSK-TIME estimate basis=direct_xy_configured_pace access=unmeasured unit=game_hours origin=" + akOrigin + " return=" + akHome + " outDistance=" + result[1] + " backDistance=" + result[6] + " out=" + result[2] + " work=" + result[3] + " back=" + result[5])
+    ; F40 etapa 15 (D454): both legs by LegHours, the method of every exterior
+    ; route (D444): route factor over the direct line, the door and loading
+    ; seconds, the min/max leg hours. Each leg is the clock budget of that leg.
+    result[2] = LegHours(outDistance)
+    result[5] = LegHours(distance[0])
+    result[4] = afWork + result[2] + result[5]
+    Debug.Trace("WOSK-TIME estimate route=firewood basis=" + outBasis + " method=LegHours unit=game_hours origin=" + akOrigin + " return=" + akHome + " outDistance=" + result[1] + " backDistance=" + result[6] + " out=" + result[2] + " work=" + result[3] + " back=" + result[5] + " total=" + result[4])
     return result
 EndFunction
 
 
 ; Same home-distance ordering as the initial choice; tried form IDs survive loads.
 ; -2 means the nearest untried row is unresolved, not proven invalid/exhausted.
+; TODO-VERIFY: 0876E1 (Skyrim.esm) - Windpeak Inn chopping block reference read offline; not yet confirmed in game.
 Int Function NextBlock(Actor akWorker, ObjectReference akHome) global
     string file = DataFile()
     string space = AnchorSpace(akHome)
@@ -630,7 +658,7 @@ Int Function NextBlock(Actor akWorker, ObjectReference akHome) global
     Int i = 0
     while i < JsonUtil.IntListCount(file, "stumpformid")
         Int fid = JsonUtil.IntListGet(file, "stumpformid", i)
-        if JsonUtil.StringListGet(file, "stumpspace", i) == space && StorageUtil.IntListFind(akWorker, "WOSK_CutTried", fid) < 0
+        if JsonUtil.StringListGet(file, "stumpspace", i) == space && (HouseOfHome(akHome) != "windpeak_inn" || fid == 0x0876E1) && StorageUtil.IntListFind(akWorker, "WOSK_CutTried", fid) < 0
             string problem = BlockProblem(i)
             if problem == "" || problem == "temporary_unavailable"
                 Float dx = JsonUtil.FloatListGet(file, "stumpx", i) - ax
@@ -740,6 +768,10 @@ EndFunction
 
 ; Both sides are published Interiors1 references. No loaded-cell scan is needed.
 Bool Function IsHallHome(ObjectReference akHome) global
+    ; Optional leaves must guard both files before resolving either form.
+    if !akHome || !Game.IsPluginInstalled("HonestWork_AoT.esp") || !Game.IsPluginInstalled("AdventurersOfTamriel_Interiors1.esp")
+        return false
+    endIf
     ObjectReference hall = Game.GetFormFromFile(0x80A, "HonestWork_AoT.esp") as ObjectReference
     Cell inside = Game.GetFormFromFile(0x805, "AdventurersOfTamriel_Interiors1.esp") as Cell
     return akHome && hall && inside && akHome == hall && akHome.GetParentCell() == inside

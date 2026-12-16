@@ -190,6 +190,7 @@ add_executable(HonestWorkTests
     tests/test_settings.cpp
     tests/test_chop_permit.cpp
     tests/test_panel_host.cpp
+    tests/test_init_payload.cpp
     src/UI/PanelHost.cpp
     src/Core/Settings.cpp
     src/Core/ConfigFile.cpp
@@ -199,7 +200,7 @@ target_include_directories(HonestWorkTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/
     "${CMAKE_CURRENT_SOURCE_DIR}/extern/MagelightUI")
 target_compile_features(HonestWorkTests PRIVATE cxx_std_23)
 target_compile_definitions(HonestWorkTests PRIVATE UNICODE _UNICODE)
-target_link_libraries(HonestWorkTests PRIVATE toml11::toml11 spdlog::spdlog)
+target_link_libraries(HonestWorkTests PRIVATE toml11::toml11 spdlog::spdlog nlohmann_json::nlohmann_json)
 add_test(NAME HonestWorkTests COMMAND HonestWorkTests)
 
 # Fase 33 etapa 8 (D2): Core/DishPrice.h is header-only and pure; its own main

@@ -24,7 +24,7 @@ export function firewoodRouteReady(quote: HwOutcome | null | undefined): boolean
 }
 
 // Versioned fields ride the existing outcome string, without a native ABI change.
-export function readFirewoodTiming(arg: string | undefined): { work: number | null; out: number | null; back: number | null; destination: string } | null {
+export function readFirewoodTiming(arg: string | undefined): { work: number | null; out: number | null; back: number | null; total: number | null; destination: string } | null {
   const parts = arg?.split("|") ?? [];
   if (parts[parts.length - 1]?.toLowerCase() !== "work_route_v1") return null;
   // The fixed prefix precedes a destination that can itself contain one separator.
@@ -38,7 +38,7 @@ export function readFirewoodTiming(arg: string | undefined): { work: number | nu
     const value = Number(field);
     return Number.isFinite(value) && value > 0 && Number.isFinite(value * 60) ? value : null;
   };
-  return { work: hours(parts[2]), out: hours(parts[1]), back: hours(parts[parts.length - 2]), destination: destination.join("|") };
+  return { work: hours(parts[2]), out: hours(parts[1]), back: hours(parts[parts.length - 2]), total: hours(parts[3]), destination: destination.join("|") };
 }
 
 export function firewoodTimingText(quote: Pick<HwOutcome, "arg"> | null | undefined): { work: string; travel: string } {
@@ -47,6 +47,16 @@ export function firewoodTimingText(quote: Pick<HwOutcome, "arg"> | null | undefi
   // F37E7 used parts[9] and parts[8]; qualified destinations shift both indices.
   if (!timing) return { work: "unavailable", travel: "unavailable" };
   return { work: minutes(timing.work), travel: `out ${minutes(timing.out)}; back ${minutes(timing.back)}` };
+}
+
+// D456: the quote shows the total the promised time counts, rounded up to minutes
+// as Papyrus does. Travel is the remainder, so the two parts add up to the total.
+export function firewoodQuoteText(quote: Pick<HwOutcome, "arg"> | null | undefined): { total: string; split: string } {
+  const timing = readFirewoodTiming(quote?.arg);
+  if (!timing || timing.total === null) return { total: "unavailable", split: "" };
+  const total = Math.ceil(timing.total * 60);
+  const work = timing.work === null ? 0 : Math.ceil(timing.work * 60);
+  return { total: `~${total} game min`, split: work > 0 && work < total ? `(${work} work + ${total - work} travel)` : "" };
 }
 
 export function capitalize(text: string): string {
@@ -71,7 +81,11 @@ export function gold(n: number): string {
 // and keep an overdue or legacy contract selected when the panel opens again.
 export const ESTIMATE_EXCEEDED = -5;
 export const ESTIMATE_UNAVAILABLE = -6;
+// F40 etapa 14 (D444): the contract is past the time it was promised for and has
+// not concluded yet (WOSK_WorkerAliasScript.HOURS_FINISHING).
+export const FINISHING = -7;
 export function hoursLeftText(hours: number): string {
+  if (hours === FINISHING) return "finishing";
   if (hours === ESTIMATE_EXCEEDED) return "estimate exceeded";
   if (hours === ESTIMATE_UNAVAILABLE) return "estimate unavailable";
   // F37E7: zero is not five minutes. Missing/invalid values carry no countdown.
@@ -146,6 +160,33 @@ export function injuredLine(w: HwWorkerRow): string {
 // as it stands (a hire has taken the candidate, a refusal has left it) and that
 // list replaces this one - so a refusal puts the card back with the answer, and
 // the page never has to guess what Papyrus decided. Pure on purpose (tests/).
+// F40 etapa 14 (D442): the workers the Recruit tab counts. With the agent's hold, only the
+// hired workers of that hold (the cap is per hold, D183); without one (a hotkey opening, or
+// an older DLL) every hired worker, and the page shows no cap next to it.
+export function recruitHold(recruit: { hold?: string } | null | undefined): string {
+  return (recruit?.hold ?? "").trim();
+}
+
+export function recruitEmployed(workers: ReadonlyArray<Pick<HwWorkerRow, "hold">> | null | undefined, recruit: { hired: number; hold?: string }): number {
+  const hold = recruitHold(recruit).toLowerCase();
+  if (!workers) return recruit.hired;
+  if (!hold) return workers.length;
+  return workers.filter((w) => (w.hold || "Whiterun").trim().toLowerCase() === hold).length;
+}
+
+// F40 etapa 14 (D-H, D443): a hotkey opening takes the recruiter sign off the list already on
+// screen instead of hiding the tab (null used to hide it until Papyrus's fresh list came, so
+// the tab vanished and came back). The old line is not said again.
+export function recruitSignedOff<T extends { canHire: boolean; message: string }>(last: T | null | undefined): T | null {
+  return last ? { ...last, canHire: false, message: "" } : null;
+}
+
+// The hold the header names: the agent's on the Recruit tab, else the picked worker's.
+export function headerHold(tab: string, recruit: { hold?: string } | null | undefined, workerHold: string | undefined): string {
+  if (tab === "recruit" && recruitHold(recruit)) return recruitHold(recruit);
+  return workerHold ?? "";
+}
+
 export function withoutHiding<T extends { candidates: ReadonlyArray<{ spot: number }> }>(recruit: T, hiding: ReadonlySet<number>): T {
   if (hiding.size === 0) return recruit;
   return { ...recruit, candidates: recruit.candidates.filter((c) => !hiding.has(c.spot)) };
@@ -186,8 +227,9 @@ export function isRetired(w: HwWorkerRow | undefined): boolean {
 }
 
 export function stateLine(w: HwWorkerRow): string {
-  // Travel is arrival-driven. A budget (including an expired one) is not an ETA.
-  if (["Setting out", "Traveling out", "Returning", "Preparing to cut", "Finishing work"].includes(w.state)) return w.state;
+  // F40 etapa 14 (D444): every state shows the time left to the promised time,
+  // travel included ("Traveling out, ~3 h left"; past it, "finishing"). Only a
+  // contract from before the due time (its old -5/-6 codes) prints the state alone.
   if (w.hoursLeft === ESTIMATE_EXCEEDED || w.hoursLeft === ESTIMATE_UNAVAILABLE) return w.state;
   const left = hoursLeftText(w.hoursLeft);
   return left ? `${w.state}, ${left}` : w.state;
@@ -203,7 +245,7 @@ export function initialTabFor(rows: HwWorkerRow[] | null): StartTab {
   if (!rows || rows.length === 0) return { tab: "overview", slot: null };
   // -1 is "no number" (no contract); -2..-4 are the pickup codes of a finished
   // contract, which the Worker tab is where the player collects. -5/-6 keep
-  // active Firewood selected even without a valid countdown.
+  // active Firewood selected even without a valid countdown; -7 (finishing) too.
   const running = rows.find((w) => w.hoursLeft !== -1 && (w.hoursLeft >= 0 || w.hoursLeft <= PICKUP_READY));
   if (running) return { tab: "worker", slot: running.slot };
   const free = rows.find((w) => w.canIssue) ?? rows[0];
@@ -269,6 +311,28 @@ export function workerShowsHouse(profession: string | undefined, house: HouseInf
   return isProfession(profession, "cook") && hasHouseChoice(house);
 }
 // "tundra_homestead" -> "Tundra Homestead"
+// F40 etapa 14 (D449): the place of a source that is out of sight, from the id
+// Papyrus sends in the row's place. A house id reads as its house; an unknown id
+// reads as words.
+const COLD_PLACES: Record<string, string> = {
+  dawnstar_water: "The water by Dawnstar",
+  angas_mill: "Anga's Mill",
+  dawnstar_fields: "The flower fields around Dawnstar",
+  heljarchen_hall: "Heljarchen Hall",
+};
+export function coldPlaceLabel(id: string | undefined): string {
+  if (!id) return "";
+  return COLD_PLACES[id] ?? houseLabel(id);
+}
+
+// F40 etapa 14 (D449): the end of the price help, in the words of the source: a
+// kitchen has dishes, grounds have what is left to gather, mines have veins.
+export function priceShortfallText(row: HwSourceRow | undefined): string {
+  if (row?.veins === -2 && row.place) return "where the kitchen has few dishes of this kind left";
+  if (row?.veins === -2) return "where the grounds have little left to gather";
+  return "where the site has few veins left";
+}
+
 export function houseLabel(id: string): string {
   return (id || "")
     .split("_")
@@ -338,8 +402,12 @@ export function durationText(task: HwTaskInfo, tier: HwTierInfo | undefined, quo
     return `${hoursText(hoursFor(task, tier))} work`;
   }
   if (task.id.toLowerCase() === "labor_firewood") {
-    // F37E7 fell back to quote.number (~total minutes). It is not a work duration.
-    return `${firewoodTimingText(quote?.arg === undefined ? null : { arg: quote.arg }).work} work`;
+    // The versioned fields are the only source: a reply without them has no
+    // duration to show, whatever quote.number says.
+    // F40 etapa 18 (D469): before the quote arrives the time is pending, not unavailable.
+    if (quote?.arg === undefined) return FIREWOOD_PENDING_TEXT;
+    const { total, split } = firewoodQuoteText({ arg: quote.arg });
+    return split ? `${total} ${split}` : total;
   }
   return hoursText(hoursFor(task, tier));
 }
@@ -625,7 +693,21 @@ export function backText(row: HwSourceRow | undefined): string {
 
 // Fase 33 etapa 10 (F3): the reasons the page words. Anything else is shown as "Unknown", never
 // dropped (the iron and silver tags that vanished in boot 085043 were a silent null).
-const KNOWN_REASONS = ["", "OCCUPIED", "UNCONFIRMED", "DEPLETED", "NONE"];
+// F40 etapa 3B: COLD_UNRESOLVED (a source of The Pale whose references cannot be resolved from where
+// the player stands) has words of its own; before, it fell to the raw id and the generic refusal.
+// F40 etapa 7: NOT_READY (every reference of a source of The Pale resolved, and the source still
+// is not ready - a dead or missing goat, a harvested plant) is a reason of its own too; before, it
+// fell to the generic "nowhere in this hold" refusal and the raw id on the row.
+// F40 etapa 18 (D464): UNREACHABLE - no plant of the source is within a worker's reach; the
+// tag is "Unavailable" and no contract is issued.
+const KNOWN_REASONS = ["", "OCCUPIED", "UNCONFIRMED", "DEPLETED", "NONE", "COLD_UNRESOLVED", "NOT_READY", "UNREACHABLE"];
+export const SOURCE_UNREACHABLE_TEXT =
+  "No plant for this work is within a worker's reach now. No contract can be issued - no gold was charged.";
+export const FIREWOOD_PENDING_TEXT = "quote pending";
+export const COLD_UNRESOLVED_TEXT =
+  "The grounds for this work cannot be checked from here. Go near them and ask again - no gold was charged.";
+export const SOURCE_NOT_READY_TEXT =
+  "The grounds for this work are not ready now. Try again later - no gold was charged.";
 export function isKnownReason(row: HwSourceRow | undefined): boolean {
   return KNOWN_REASONS.includes(reasonId(row));
 }
@@ -638,10 +720,101 @@ export function sourceIndex(sources: HwSourceRow[] | null | undefined): Map<stri
 
 // Fase 33 etapa 10 (F3): the row a task shows. A task the hold has NO source for (the DLL says
 // so with holdSources 0) gets a "None here" row of its own, so it has a state like every other.
-export function rowFor(index: Map<string, HwSourceRow>, task: HwTaskInfo): HwSourceRow | undefined {
+// F40 etapa 3B: the count is the one of the worker's hold (holdSourcesByHold, keyed by the hold
+// lowercased); holdSources is the Whiterun count of an older DLL, read only without the map.
+export function holdSourceCount(task: HwTaskInfo, hold = ""): number | undefined {
+  const byHold = task.holdSourcesByHold;
+  if (byHold) {
+    const n = byHold[(hold || "Whiterun").trim().toLowerCase()];
+    return typeof n === "number" ? n : 0;
+  }
+  return task.holdSources;
+}
+
+// F40 etapa 19 (D474): a task the hold lists no source of is not offered in that hold at all -
+// it leaves the page instead of standing there with a "None here" seal. An older DLL with
+// neither count keeps every task (undefined is not 0).
+export function offeredInHold(task: HwTaskInfo, hold = ""): boolean {
+  return holdSourceCount(task, hold) !== 0;
+}
+
+// F40 etapa 19 (D475): the panel key as the DLL reads it from the config (PrismaPanel.cpp
+// SendHotkey). Magelight UI stops the engine's keyboard device while the page has focus, so the
+// DLL's input sink never sees the key there; the page then closes the panel itself. `pageCloses`
+// is true only on that host: on Prisma UI the sink closes and the page must not close twice.
+export interface PanelHotkey {
+  scan: number;
+  vk: number;
+  key: string;
+  ctrl: boolean;
+  shift: boolean;
+  alt: boolean;
+  pageCloses: boolean;
+  host?: string;
+}
+
+export interface KeyLike {
+  keyCode?: number;
+  key?: string;
+  ctrlKey?: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
+  repeat?: boolean;
+}
+
+// Whether a keydown is a press of the panel key the page should close on. The key is matched by
+// its virtual-key code (the DLL maps the scan code with the keyboard layout) or, for a one
+// character name, by the character; the configured modifiers must be held, the others do not
+// matter (the sink's rule, D196). A held key's repeats are not a press.
+export function isPanelHotkey(e: KeyLike, hk: PanelHotkey | null | undefined): boolean {
+  if (!hk || !hk.pageCloses || e.repeat) return false;
+  const byCode = hk.vk > 0 && e.keyCode === hk.vk;
+  const byChar = hk.key.length === 1 && (e.key ?? "").toUpperCase() === hk.key.toUpperCase();
+  if (!byCode && !byChar) return false;
+  return (!hk.ctrl || !!e.ctrlKey) && (!hk.shift || !!e.shiftKey) && (!hk.alt || !!e.altKey);
+}
+
+// F40 etapa 19 (D474): the line of a tier whose every task has no source in the hold.
+export function emptyTierText(hold: string): string {
+  return `Nothing at this tier in ${hold || "this hold"}`;
+}
+
+// F40 etapa 19 (D474): the tiers of the trade in tier order (an unknown tier last, as it came),
+// each with the tasks the hold offers. A tier keeps its place when the hold offers none of its
+// tasks, so the page can say so instead of leaving a gap; `label` and `minTier` come from the
+// first task of the tier, offered or not.
+export interface TierBand {
+  rank: number;
+  label: string;
+  minTierLabel: string;
+  offered: HwTaskInfo[];
+}
+
+export function tierBands(tasks: HwTaskInfo[], hold = ""): TierBand[] {
+  const all = new Map<number, HwTaskInfo[]>();
+  for (const t of tasks) {
+    const r = tierRank(t.minTier);
+    const band = all.get(r);
+    if (band) band.push(t);
+    else all.set(r, [t]);
+  }
+  const ranks = [...all.keys()].sort((a, b) => (a < 0 ? 99 : a) - (b < 0 ? 99 : b));
+  return ranks.map((rank) => {
+    const inTier = all.get(rank) ?? [];
+    const first = inTier[0];
+    return {
+      rank,
+      label: first.minTierLabel || tierName(first.minTier),
+      minTierLabel: first.minTierLabel,
+      offered: inTier.filter((t) => offeredInHold(t, hold)),
+    };
+  });
+}
+
+export function rowFor(index: Map<string, HwSourceRow>, task: HwTaskInfo, hold = ""): HwSourceRow | undefined {
   const row = index.get(task.id.toLowerCase());
   if (row) return row;
-  if (task.holdSources === 0) return { taskId: task.id, veins: 0, units: -1, reason: "NONE" };
+  if (holdSourceCount(task, hold) === 0) return { taskId: task.id, veins: 0, units: -1, reason: "NONE" };
   return undefined;
 }
 
@@ -655,7 +828,10 @@ const NONE_WORDS: Record<string, string> = {
   laborer: "nothing to work in",
   cook: "nowhere to cook in",
 };
-export function noneText(profession: string, hold: string, zone: boolean): string {
+// F40 etapa 18 (D469): with a task label the sentence names that work only ("no river fish in
+// The Pale"), for a hold where another task of the same trade has a source.
+export function noneText(profession: string, hold: string, zone: boolean, taskLabel = ""): string {
+  if (taskLabel) return `no ${lowerFirst(taskLabel)} in ${hold}`;
   const words = NONE_WORDS[profession.toLowerCase()];
   if (words) return `${words} ${hold}`;
   return zone ? `nowhere to do this in ${hold}` : `nothing to mine in ${hold}`;
@@ -667,6 +843,7 @@ export function blockedText(c: { blocked?: string }): string {
   const id = (c.blocked ?? "").trim().toUpperCase();
   if (id === "") return "";
   if (id === "COOK_HOLD") return "You already employ a cook in this hold.";
+  if (id === "HOLD_SOURCE") return "No verified work source is available for this trade in this hold yet.";
   return `Cannot be hired now (${c.blocked})`;
 }
 
@@ -705,6 +882,8 @@ export function followerRefusalText(id: string): string {
   if (key === "ANIMAL") return "Animals cannot be hired.";
   if (key === "NFF_IMPORT") return "Imported into a follower framework with a script of its own.";
   if (key === "OWN_FRAMEWORK") return "Runs on a follower framework of its own; it cannot be released from here.";
+  // F40 etapa 7: a hold's housecarl keeps the post; before, the raw id was shown.
+  if (key === "HOUSECARL") return "A housecarl of this hold stays at their post and cannot be hired.";
   return `Cannot be hired (${id})`;
 }
 
@@ -727,24 +906,37 @@ export function isTradeId(text: string): boolean {
 }
 
 // A temporary new-order policy; saved contracts and their catalog stay readable.
-export function taskUnavailableInVersion(taskId: string): boolean {
-  return ["labor_building_materials", "labor_sawlog"].includes(taskId.toLowerCase());
+export function contractOffersEnabled(hold = "Whiterun"): boolean {
+  return ["whiterun", "the pale"].includes((hold || "Whiterun").toLowerCase());
+}
+
+export function taskUnavailableInVersion(taskId: string, hold?: string): boolean {
+  return !contractOffersEnabled(hold) || (["labor_building_materials", "labor_sawlog"].includes(taskId.toLowerCase()) && hold?.toLowerCase() !== "the pale");
 }
 
 // Geographic compatibility remains separate from the current version policy.
 export function regionalLaborAllowed(taskId: string, hold: string): boolean {
   if (!["labor_building_materials", "labor_sawlog"].includes(taskId.toLowerCase())) return true;
-  return ["the pale", "hjaalmarch", "falkreath"].includes(hold.toLowerCase());
+  return hold.toLowerCase() === "the pale";
 }
 
 export function noSource(row: HwSourceRow | undefined): boolean {
   return reasonId(row) === "NONE";
 }
 
-export function sourceText(row: HwSourceRow | undefined, hold: string, profession = ""): string {
+export function sourceText(row: HwSourceRow | undefined, hold: string, profession = "", taskLabel = ""): string {
   if (!row) return "";
   const reason = reasonId(row);
-  if (reason === "NONE" && profession) return noneText(profession, hold, row.veins === -2);
+  if (reason === "NONE" && profession) return noneText(profession, hold, row.veins === -2, taskLabel);
+  if (reason === "UNREACHABLE") return `no plant in ${hold} for this work is within a worker's reach now`;
+  if (reason === "COLD_UNRESOLVED") {
+    // F40 etapa 14 (D449): Papyrus names the place (WOSK_Pale.ColdPlace) when it is not the hold.
+    const where = coldPlaceLabel(row.place);
+    return where
+      ? `${where} cannot be checked from here - go near it`
+      : `the grounds in ${hold} cannot be checked from here - go near them`;
+  }
+  if (reason === "NOT_READY") return `the grounds in ${hold} are not ready now - try again later`;
   if (!isKnownReason(row)) return `no word on this site (${row.reason})`;
   const back = backText(row) ? ` - ${backText(row)}` : "";
   // Fase 15 (D153): a zone row arrives with veins -2.
@@ -794,9 +986,14 @@ export function sourceTag(
   if (row.veins > 0|| (row.veins === -2 && row.units > 0)) return { label: "Available", tone: "open" };
   if (reason === "OCCUPIED") return { label: "Held", tone: "held" };
   if (reason === "UNCONFIRMED") return { label: "Unchecked", tone: "unknown" };
+  if (reason === "COLD_UNRESOLVED") return { label: "Out of sight", tone: "unknown" };
+  if (reason === "NOT_READY") return { label: "Not ready", tone: "held" };
+  if (reason === "UNREACHABLE") return { label: "Unavailable", tone: "none" };
   // E3: "Worked out" carries the forecast as a hint when the DLL has one.
   if (reason === "DEPLETED") return { label: "Worked out", tone: "spent", hint: backText(row) || undefined };
-  if (reason === "NONE") return { label: "None here", tone: "none" };
+  // F40 etapa 19 (D474): a task with no source in the hold is not shown (offeredInHold); a NONE
+  // that still reaches a shown task is a source that cannot take work now.
+  if (reason === "NONE") return { label: "Unavailable", tone: "none" };
   return loaded || reason !== "" ? { label: "Unknown", tone: "unknown" } : null;
 }
 
@@ -852,6 +1049,9 @@ export function wordOutcome(o: HwOutcome, name: string): WordedOutcome {
           return say(`The source is worked out until it recovers${o.number > 0 ? ` (about ${hoursText(o.number)})` : ""}.`);
         }
         if (argUp === "FORCED") return say("That source is not part of this hold.");
+        if (argUp === "COLD_UNRESOLVED") return say(COLD_UNRESOLVED_TEXT);
+        if (argUp === "NOT_READY") return say(SOURCE_NOT_READY_TEXT);
+        if (argUp === "UNREACHABLE") return say(SOURCE_UNREACHABLE_TEXT);
         return say("There is nowhere in this hold to do this work.");
       case "NO_GUARD":
         if (argUp === "CONTRACT") return say("Firewood is cut in town, at the nearest chopping block - no bodyguard needed.");
@@ -902,6 +1102,7 @@ export function wordOutcome(o: HwOutcome, name: string): WordedOutcome {
     if (code === "OK") return say(`${who} now cooks at ${where}.`, true);
     if (code === "SAME") return say(`${who} already cooks at ${where}.`);
     if (code === "BUSY") return say(`${who} is out on a contract - change the house when the meal is done.`);
+    if (code === "HOLD") return say("Housing for this hold is not available yet.");
     if (code === "NOT_OWNED") return say(`You do not own ${where || "that house"}.`);
     if (code === "NOT_COOK") return say(`Only a cook needs a house.`);
   }
@@ -919,4 +1120,130 @@ export function wordOutcome(o: HwOutcome, name: string): WordedOutcome {
   }
   // Unknown pair: shown as it came rather than hidden.
   return say(`${action}: ${code}${arg ? ` (${arg})` : ""}`);
+}
+
+// F40 etapa 17 (D458): the Worker and Contracts tabs are split by hold. The hold of a
+// worker row; an empty one is Whiterun, as everywhere else on the panel.
+export const DEFAULT_HOLD = "Whiterun";
+export function holdOf(w: Pick<HwWorkerRow, "hold"> | null | undefined): string {
+  const hold = (w?.hold ?? "").trim();
+  return hold || DEFAULT_HOLD;
+}
+export function holdMemoryKey(hold: string | null | undefined): string {
+  return ((hold ?? "").trim() || DEFAULT_HOLD).toLowerCase();
+}
+export function sameHold(a: string | null | undefined, b: string | null | undefined): boolean {
+  return holdMemoryKey(a) === holdMemoryKey(b);
+}
+
+export interface HoldGroup {
+  hold: string;
+  workers: HwWorkerRow[];
+}
+
+// One group per hold the player has a worker in, in the order the list first names each
+// hold (the list comes in slot order, the order the places were filled).
+export function holdGroups(workers: ReadonlyArray<HwWorkerRow> | null | undefined): HoldGroup[] {
+  const groups: HoldGroup[] = [];
+  for (const w of workers ?? []) {
+    const group = groups.find((g) => sameHold(g.hold, holdOf(w)));
+    if (group) group.workers.push(w);
+    else groups.push({ hold: holdOf(w), workers: [w] });
+  }
+  return groups;
+}
+
+export function workersInHold(workers: ReadonlyArray<HwWorkerRow> | null | undefined, hold: string | null | undefined): HwWorkerRow[] {
+  if (!hold) return [];
+  return (workers ?? []).filter((w) => sameHold(holdOf(w), hold));
+}
+
+// The worker a hold opens on: the last one picked there while he is still hired; else the
+// first of the hold (on the Contracts tab the first who can take a contract, else the first).
+// null when the player has nobody in that hold.
+export function pickForHold(
+  workers: ReadonlyArray<HwWorkerRow> | null | undefined,
+  hold: string,
+  remembered: Readonly<Record<string, number>>,
+  tab: string,
+): number | null {
+  const inHold = workersInHold(workers, hold);
+  if (inHold.length === 0) return null;
+  const last = remembered[holdMemoryKey(hold)];
+  if (last !== undefined && inHold.some((w) => w.slot === last)) return last;
+  if (tab === "contracts") return (inHold.find((w) => w.canIssue) ?? inHold[0]).slot;
+  return inHold[0].slot;
+}
+
+// Arrow up/down: the next or previous worker of the selected one's hold, around the ends.
+export function stepWorkerInHold(workers: ReadonlyArray<HwWorkerRow> | null | undefined, selected: number | null, step: 1 | -1): number | null {
+  const current = (workers ?? []).find((w) => w.slot === selected);
+  const inHold = current ? workersInHold(workers, holdOf(current)) : holdGroups(workers)[0]?.workers ?? [];
+  if (inHold.length === 0) return null;
+  const i = inHold.findIndex((w) => w.slot === selected);
+  return inHold[(Math.max(i, 0) + step + inHold.length) % inHold.length].slot;
+}
+
+// Arrow left/right: the next or previous hold of the bar, around the ends.
+export function stepHold(workers: ReadonlyArray<HwWorkerRow> | null | undefined, hold: string | null, step: 1 | -1): string | null {
+  const groups = holdGroups(workers);
+  if (groups.length === 0) return null;
+  const i = groups.findIndex((g) => sameHold(g.hold, hold));
+  return groups[(Math.max(i, 0) + step + groups.length) % groups.length].hold;
+}
+
+// The selection after a new worker list: the same worker while hired; else another of the
+// same hold; else the first worker; null with nobody hired.
+export function keepSelection(workers: ReadonlyArray<HwWorkerRow> | null | undefined, selected: number | null, lastHold: string | null): number | null {
+  if (!workers || workers.length === 0) return null;
+  if (selected !== null && workers.some((w) => w.slot === selected)) return selected;
+  const same = lastHold ? workersInHold(workers, lastHold) : [];
+  return (same[0] ?? workers[0]).slot;
+}
+
+// F40 etapa 17 (D460): the task list for the worker's hold. A regional task (pale_*) shows
+// only in its hold and, there, takes the place of the Whiterun task of the same name, so each
+// name appears once per hold. The old combined stone task stays hidden once both of its
+// replacements reached the host (saved contracts still resolve it).
+export function visibleTasks(tasks: ReadonlyArray<HwTaskInfo>, worker: Pick<HwWorkerRow, "profession" | "hold">): HwTaskInfo[] {
+  const profession = worker.profession.toLowerCase();
+  const inPale = holdOf(worker).toLowerCase() === "the pale";
+  const own = tasks.filter((t) => t.profession.toLowerCase() === profession);
+  const regional = (t: HwTaskInfo) => t.id.toLowerCase().startsWith("pale_");
+  const regionalNames = new Set(inPale ? own.filter(regional).map((t) => t.label.trim().toLowerCase()) : []);
+  return own.filter((t) => {
+    if (regional(t)) return inPale;
+    if (regionalNames.has(t.label.trim().toLowerCase())) return false;
+    return !(t.id.toLowerCase() === "labor_stone" &&
+      ["labor_quarry_stone", "labor_clay_deposit"].every((id) => tasks.some((o) => o.profession.toLowerCase() === "laborer" && o.id.toLowerCase() === id)));
+  });
+}
+
+// F40 etapa 17 (D461): the firewood node and detail never say "Available" while the quote
+// says no contract can be issued. Before the quote arrives the source tag stands.
+export function firewoodTag(
+  tag: { label: string; tone: SourceTone; hint?: string } | null,
+  quote: HwOutcome | null | undefined,
+): { label: string; tone: SourceTone; hint?: string } | null {
+  if (!tag || tag.label === "Locked") return tag;
+  // F40 etapa 18 (D469): with no quote yet (the moment of an issue, a fresh opening) the
+  // button waits; the seal says so instead of "Available".
+  if (!quote) return tag.label === "Available" ? { label: "Waiting", tone: "unknown" } : tag;
+  if (firewoodRouteReady(quote)) return tag;
+  return { label: "Unavailable", tone: "none" };
+}
+
+// F40 etapa 18 (D470): the agent's list (canHire) moves to the Recruit tab once, when the
+// agent opens the panel; the lists that follow while it stays open (two per hire) leave the
+// tab where the player put it. A list without canHire, a null, or the panel hiding end the
+// sign-on, so the next opening by the agent moves the tab again.
+export function recruitSignOn(signedOn: boolean, d: { canHire?: boolean } | null): { open: boolean; signedOn: boolean } {
+  if (!d || !d.canHire) return { open: false, signedOn: false };
+  return { open: !signedOn, signedOn: true };
+}
+
+// F40 etapa 18 (D469): the default task of a worker - a task with a source in the hold before
+// one with none, so the page does not open on "None here" beside an open source.
+export function defaultTask<T>(tasks: T[], locked: (t: T) => boolean, none: (t: T) => boolean): T | undefined {
+  return tasks.find((t) => !locked(t) && !none(t)) ?? tasks.find((t) => !locked(t)) ?? tasks[0];
 }

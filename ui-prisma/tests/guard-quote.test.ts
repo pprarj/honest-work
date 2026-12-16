@@ -52,10 +52,10 @@ test("GQ03 no terms, no price, or the firewood: no guarded line", () => {
 
 test("GQ04 firewood never presents a legacy total as work; other tasks keep their duration", () => {
   const wood = task({ id: "LABOR_FIREWOOD", hours: 1 });
-  assert.equal(durationText(wood, undefined), "unavailable work");
-  assert.equal(durationText(wood, undefined, { number: 72 }), "unavailable work");
-  assert.equal(durationText(wood, undefined, { number: 93 }), "unavailable work");
-  assert.equal(durationText(wood, undefined, { number: 0 }), "unavailable work");
+  assert.equal(durationText(wood, undefined), "quote pending");
+  assert.equal(durationText(wood, undefined, { number: 72 }), "quote pending");
+  assert.equal(durationText(wood, undefined, { number: 93 }), "quote pending");
+  assert.equal(durationText(wood, undefined, { number: 0 }), "quote pending");
   assert.equal(durationText(task({ hours: 6 }), undefined, { number: 93 }), "6 h");
 });
 

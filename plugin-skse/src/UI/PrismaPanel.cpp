@@ -12,22 +12,29 @@
 #include "Core/ModEventBridge.h"
 #include "Core/ProfessionsRegistry.h"
 #include "Core/Settings.h"
+#include "UI/InitPayload.h"
 #include "UI/SettingsPage.h"
 
 #include "PanelHost.h"
+#include <atomic>
 #include <filesystem>
 
 #include "RE/B/BSInputDeviceManager.h"
 #include "RE/B/BSKeyboardDevice.h"
+#include "RE/B/BSWin32MouseDevice.h"
+#include "RE/B/ButtonEvent.h"
 #include "RE/C/Console.h"
 #include "RE/C/ControlMap.h"
 #include "RE/I/InputEvent.h"
+#include "RE/T/TESDataHandler.h"
+#include "RE/T/TESQuest.h"
 #include "RE/U/UI.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -42,6 +49,62 @@ namespace HonestWork::UI::PrismaPanel
 		PanelHost g_host;
 		PanelHost* g_prismaUI = nullptr;
 		PrismaView g_view = 0;
+
+		// F40 etapa 18 (D471): with the page focused the mouse wheel must scroll
+		// the page and never zoom the camera. Turning the wheel-zoom control
+		// group off is not enough: both hosts already do it while a page has
+		// focus, and the camera still zoomed. The camera acts on the user event
+		// name the engine gives a wheel button ("Zoom In" / "Zoom Out"); both
+		// hosts read the button id instead. So a sink put ahead of the engine's
+		// own sinks (PrependEventSink) clears that name on wheel buttons while
+		// our page has focus: the hosts still scroll, the camera hears no zoom.
+		// ASSUMPTION: the camera matches the user event name, not the button id.
+		std::atomic<bool> g_wheelNoted{ false };
+
+		void NoteOpening(const char* a_how)
+		{
+			g_wheelNoted.store(false);
+			spdlog::info("PrismaPanel: panel opened ({}) on {}; the wheel is held back from the camera while it has focus",
+				a_how, g_prismaUI ? g_prismaUI->Name() : "no host");
+		}
+
+		class WheelSink : public RE::BSTEventSink<RE::InputEvent*>
+		{
+		public:
+			RE::BSEventNotifyControl ProcessEvent(
+				RE::InputEvent* const* a_events, RE::BSTEventSource<RE::InputEvent*>*) override
+			{
+				if (!a_events || !*a_events || !g_prismaUI || !g_view || !g_prismaUI->HasFocus(g_view)) {
+					return RE::BSEventNotifyControl::kContinue;
+				}
+				for (auto* event = *a_events; event; event = event->next) {
+					if (event->GetEventType() != RE::INPUT_EVENT_TYPE::kButton || event->GetDevice() != RE::INPUT_DEVICE::kMouse) {
+						continue;
+					}
+					auto* button = event->AsButtonEvent();
+					if (!button) {
+						continue;
+					}
+					const auto code = button->GetIDCode();
+					if (code != RE::BSWin32MouseDevice::Key::kWheelUp && code != RE::BSWin32MouseDevice::Key::kWheelDown) {
+						continue;
+					}
+					const char* name = button->GetUserEvent().c_str();
+					if (!name || !*name) {
+						continue;
+					}
+					if (!g_wheelNoted.exchange(true)) {
+						spdlog::info("PrismaPanel: {} has the panel focus - wheel button {} held back from the camera "
+									 "(user event '{}' cleared before PlayerControls; the page still scrolls)",
+							g_prismaUI->Name(), code, name);
+					}
+					button->SetUserEvent(RE::BSFixedString(""));
+				}
+				return RE::BSEventNotifyControl::kContinue;
+			}
+		};
+
+		WheelSink g_wheelSink;
 
 		// Fase 19 (D198): the palette the page should wear. Read on DOM ready
 		// (the main thread) and written by SetPalette (any thread).
@@ -63,6 +126,22 @@ namespace HonestWork::UI::PrismaPanel
 			spdlog::info("PrismaPanel: palette '{}' sent to the page ({})", a_palette, a_why);
 		}
 
+		// F40 etapa 19 (D475): the panel key and the host to the page. The virtual
+		// key comes from the keyboard layout, so the page matches the keydown the
+		// host hands it; pageCloses is on only under Magelight UI.
+		void InvokeHotkey(PrismaView a_view, const char* a_why)
+		{
+			const auto& config = Core::AppConfig::Get();
+			const std::string host = g_prismaUI->Name();
+			const auto vk = ::MapVirtualKeyW(Core::Settings::WindowsScanCode(config.hotkeyOpenPanel), MAPVK_VSC_TO_VK_EX);
+			const bool pageCloses = Core::Settings::PageClosesOnHotkey(host);
+			const auto json = Core::Settings::PageHotkeyJson(config.hotkeyOpenPanel, config.hotkeyModifiers, vk, pageCloses, host);
+			g_prismaUI->Invoke(a_view, ("window.hwHotkey && window.hwHotkey(" + json + ")").c_str());
+			spdlog::info("PrismaPanel: panel key {} sent to the page on {} ({}): {} closes it while the panel is focused",
+				Core::Settings::FormatHotkey(config.hotkeyOpenPanel, config.hotkeyModifiers), host, a_why,
+				pageCloses ? "the page (keydown)" : "the input sink");
+		}
+
 		// hwThemeApplied: the page says which palette it wears now, so the log
 		// shows the palette arrived and not only that it was sent.
 		void OnThemeApplied(const char* a_argument)
@@ -77,16 +156,26 @@ namespace HonestWork::UI::PrismaPanel
 			}
 		}
 
-		// The MVP worker pool is a fixed 4-slot ReferenceAlias array
-		// (WOSK_WorkerPool, WOSK_ControllerScript.WorkerPoolSize). Duplicated
-		// here as a UI-only constant (same reasoning the SMF panel already
-		// had - PanelModule.cpp, D079 does not remove this duplication, only
-		// the rendering technology changes).
-		constexpr std::uint32_t kWorkerPoolSize = 4;
-
-		// D105: the MVP's only hold. A task is offered only where the hold has a
-		// source of its resource type (Core::ProfessionsRegistry, hold_sources/).
-		constexpr auto kHold = "Whiterun";
+		// F40 etapa 3B: the worker pool size is read where Papyrus reads it - the
+		// alias count of the worker pool quest (WOSK_ControllerScript.WorkerPoolCount,
+		// WorkerPool.GetNumAliases()). The fixed 4 it replaces fell behind the
+		// plugin, which carries more worker aliases since 1.3.0.
+		// TODO-VERIFY: 0x801 (HonestWork.esp) - the WOSK_WorkerPool quest of this
+		// plugin, the id Papyrus has in its WorkerPool property.
+		// ASSUMPTION: the quest's alias array is filled from its record by the
+		// time kDataLoaded fires; the count is logged so a round shows it.
+		std::int64_t ReadWorkerAliasCount()
+		{
+			auto* data = RE::TESDataHandler::GetSingleton();
+			auto* pool = data ? data->LookupForm<RE::TESQuest>(0x801, "HonestWork.esp") : nullptr;
+			if (!pool) {
+				spdlog::warn("PrismaPanel: worker pool quest did not resolve - workerPoolSize 0");
+				return -1;
+			}
+			const auto count = static_cast<std::int64_t>(pool->aliases.size());
+			spdlog::info("PrismaPanel: worker pool quest has {} alias(es)", count);
+			return count;
+		}
 
 		// D126: the second tier is "Journeyman" on screen and "worker" in the
 		// data. Same rule as WOSK_Names.TierLabel (Papyrus): unknown ids come
@@ -128,15 +217,19 @@ namespace HonestWork::UI::PrismaPanel
 
 		std::string BuildInitPayload()
 		{
+			// F40 etapa 3B: every hold the registry lists, not the MVP's Whiterun alone.
+			const auto holds = Core::ProfessionsRegistry::ListHolds();
 			json tasks = json::array();
 			for (const auto& t : Core::ProfessionsRegistry::ListTasks()) {
-				const std::int32_t sources = Core::ProfessionsRegistry::CountHoldSources(kHold, t.resourceType);
 				// Fase 33 etapa 10 (D292, V073): a task with no source in the hold is no longer
 				// dropped here. It stays on the list and the page shows it as "None here" with the
-				// contract button off, so the player sees why the work is missing. holdSources lets the
-				// page say so before Papyrus's own list arrives.
-				spdlog::info("PrismaPanel: task '{}/{}' ({}) listed - {} source(s) in {}{}", t.profession, t.id,
-					t.resourceType, sources, kHold, sources > 0 ? "" : " (shown as None here)");
+				// contract button off, so the player sees why the work is missing. The count per
+				// hold lets the page say so, for the worker's own hold, before Papyrus's list arrives.
+				const json byHold = InitPayload::HoldSourcesByHold(holds, [&](const std::string& a_hold) {
+					return Core::ProfessionsRegistry::CountHoldSources(a_hold, t.resourceType);
+				});
+				spdlog::info("PrismaPanel: task '{}/{}' ({}) listed - sources per hold {}", t.profession, t.id,
+					t.resourceType, byHold.dump());
 				const float price = Core::ProfessionsRegistry::TaskUnitPrice(t.profession, t.id);
 				spdlog::info("PrismaPanel: task '{}/{}' reference price {} gold/unit (output value in game)",
 					t.profession, t.id, price);
@@ -158,7 +251,7 @@ namespace HonestWork::UI::PrismaPanel
 					{ "basePricePerUnit", price },
 					{ "ingredientCostPerUnit", ingredients },
 					{ "priceMultiplier", t.priceMultiplier },
-					{ "holdSources", sources },
+					{ "holdSourcesByHold", byHold },
 				});
 			}
 			// Fase 17 (D168): the tier ladder on the Worker tab - what each tier
@@ -176,7 +269,8 @@ namespace HonestWork::UI::PrismaPanel
 				});
 			}
 			json payload{
-				{ "workerPoolSize", kWorkerPoolSize },
+				{ "workerPoolSize", InitPayload::WorkerPoolSize(ReadWorkerAliasCount()) },
+				{ "holds", holds },
 				{ "tasks", tasks },
 				{ "tiers", tiers },
 				{ "guardFee", GuardFeeTerms() },
@@ -391,7 +485,7 @@ namespace HonestWork::UI::PrismaPanel
 			std::vector<std::int32_t> a_prices, std::vector<std::int32_t> a_spots,
 			std::vector<RE::BSFixedString> a_places, std::int32_t a_count, std::int32_t a_hired, std::int32_t a_cap,
 			std::int32_t a_canHire, RE::BSFixedString a_message,
-			std::vector<RE::BSFixedString> a_blocked)
+			std::vector<RE::BSFixedString> a_blocked, RE::BSFixedString a_hold)
 		{
 			// Parenthesized: windows.h defines min/max as macros.
 			const std::size_t count = (std::min)({ static_cast<std::size_t>((std::max)(a_count, 0)), a_names.size(),
@@ -421,9 +515,11 @@ namespace HonestWork::UI::PrismaPanel
 				{ "canHire", canHire },
 				{ "message", Text(a_message) },
 				{ "candidates", candidates },
+				// D442: the Hiring Agent's hold ("" on a hotkey opening); hired and cap are its.
+				{ "hold", Text(a_hold) },
 			};
-			spdlog::info("PrismaPanel: recruit list sent ({} candidate(s), {} of {} hired, canHire {}, message '{}')",
-				count, a_hired, a_cap, canHire, Text(a_message));
+			spdlog::info("PrismaPanel: recruit list sent ({} candidate(s), {} of {} hired in '{}', canHire {}, message '{}')",
+				count, a_hired, a_cap, Text(a_hold), canHire, Text(a_message));
 			// ASCII-escaped, bad bytes replaced: a name is game text, and the result
 			// is pasted into a JS call.
 			std::string script = "window.hwRecruit(" +
@@ -726,7 +822,7 @@ namespace HonestWork::UI::PrismaPanel
 				}
 				g_prismaUI->Show(g_view);
 				g_prismaUI->Focus(g_view, false, false);
-				spdlog::info("PrismaPanel: panel opened by the recruiter");
+				NoteOpening("recruiter");
 			});
 		}
 
@@ -763,14 +859,45 @@ namespace HonestWork::UI::PrismaPanel
 			if (g_prismaUI && g_view) {
 				g_prismaUI->Hide(g_view);
 				g_prismaUI->Unfocus(g_view);
+				// F40 etapa 18 (D470): the page ends the agent's sign-on, so only the
+				// next opening by the agent moves the tab to Recruit again.
+				g_prismaUI->Invoke(g_view, "window.hwPanelHidden && window.hwPanelHidden()");
 				SendPanelClosed(a_how);
 			}
 		}
 
-		// hwClosePanel: the page's Close button (and Esc in a browser).
-		void OnClosePanel(const char*)
+		// hwClosePanel: the page's Close button, and Esc when the page itself
+		// receives the key (a browser; Magelight with escape capture, where the
+		// native sink below never sees it). The page names the key, so the line
+		// is "panel closed (Esc)" on either host.
+		// F40 etapa 19 (D475): armed when the page closed on the panel key, read by the sink.
+		std::mutex g_pageCloseMutex;
+		Core::Settings::PageCloseGuard g_pageCloseGuard;
+
+		double NowSeconds()
 		{
-			HidePanel("close button");
+			return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+		}
+
+		void OnClosePanel(const char* a_argument)
+		{
+			const char* how = Core::Settings::ClosePanelReason(a_argument ? a_argument : "");
+			if (std::string_view(how) == "hotkey") {
+				// F40 etapa 19 (D475): the path the key took, for the log; the sink never
+				// saw it (Magelight UI keeps the keyboard from it while the page is focused).
+				spdlog::info("PrismaPanel: hotkey {} reached the page on {} - closed by the page (keydown), "
+							 "not by the input sink",
+					Core::Settings::FormatHotkey(Core::AppConfig::Get().hotkeyOpenPanel, Core::AppConfig::Get().hotkeyModifiers),
+					g_prismaUI ? g_prismaUI->Name() : "no host");
+				if (g_prismaUI && g_view && g_prismaUI->IsHidden(g_view)) {
+					spdlog::info("PrismaPanel: page hotkey close ignored - the panel is already hidden");
+					return;
+				}
+				std::lock_guard lock(g_pageCloseMutex);
+				g_pageCloseGuard.armed = true;
+				g_pageCloseGuard.armedAt = NowSeconds();
+			}
+			HidePanel(how);
 		}
 
 		void TogglePanel()
@@ -790,11 +917,13 @@ namespace HonestWork::UI::PrismaPanel
 				// ledger/worker cycle keeps advancing in game time while the
 				// panel is open, matching the design's timers.
 				g_prismaUI->Focus(g_view, false, false);
-				// D187: the old Recruit list is cleared first, so a list left by
-				// the recruiter (canHire on) is never shown on a hotkey opening.
-				// Papyrus answers WOSK_PanelOpened with a fresh list without the
-				// sign (D184), which replaces this null.
-				g_prismaUI->Invoke(g_view, "window.hwRecruit(null)");
+				NoteOpening("hotkey");
+				// D187: a list left by the recruiter (canHire on) is never shown
+				// on a hotkey opening. D443: the page takes the sign off the list
+				// it has (the tab stays; null used to hide it until the fresh list
+				// came). Papyrus answers WOSK_PanelOpened with a fresh list
+				// without the sign (D184), which replaces it.
+				g_prismaUI->Invoke(g_view, "window.hwRecruitSignOff && window.hwRecruitSignOff()");
 				// Queue item 11: ask Papyrus for the worker list. Without this
 				// the tab would be empty until the next contract state change,
 				// which can be hours of game time away.
@@ -940,6 +1069,16 @@ namespace HonestWork::UI::PrismaPanel
 					if (!isHotkey) {
 						continue;
 					}
+					// F40 etapa 19 (D475): the key that just closed the panel from the page
+					// may still be down when the keyboard comes back to this sink.
+					{
+						std::lock_guard lock(g_pageCloseMutex);
+						if (Core::Settings::PageCloseGuardDrops(g_pageCloseGuard, NowSeconds(), keyEvent->Value(), isTouch)) {
+							spdlog::info("PrismaPanel: hotkey dropped - the page closed the panel on this press "
+										 "(held {:.3f} s)", keyEvent->HeldDuration());
+							continue;
+						}
+					}
 					if (!isTouch) {
 						// One line per press, not one per frame (D208).
 						if (touch.edge == Core::Settings::KeyEdge::kRepeat) {
@@ -1015,6 +1154,8 @@ namespace HonestWork::UI::PrismaPanel
 				spdlog::info("PrismaPanel: window.hwInit invoked on DOM ready ({} bytes of payload)", g_initPayload.size());
 				// D198: every page load starts on the palette the config says.
 				SendPalette(a_view, CurrentPalette(), "page loaded");
+				// F40 etapa 19 (D475): and knows the panel key.
+				InvokeHotkey(a_view, "page loaded");
 			}
 		});
 
@@ -1048,6 +1189,10 @@ namespace HonestWork::UI::PrismaPanel
 		// has a working, tested kDataLoaded entry point (this same
 		// function) - no header comment confirms kInputLoaded is required instead.
 		RE::BSInputDeviceManager::GetSingleton()->AddEventSink(&g_inputSink);
+		// D471: ahead of MenuControls and PlayerControls, as Magelight puts its own
+		// gamepad sink.
+		RE::BSInputDeviceManager::GetSingleton()->PrependEventSink(&g_wheelSink);
+		spdlog::info("PrismaPanel: wheel sink put ahead of the engine input sinks");
 
 		spdlog::info("PrismaPanel: panel registered (hotkey {} = scan code {:#04x}, modifiers {}, from config).",
 			Core::Settings::FormatHotkey(Core::AppConfig::Get().hotkeyOpenPanel, Core::AppConfig::Get().hotkeyModifiers),
@@ -1072,6 +1217,18 @@ namespace HonestWork::UI::PrismaPanel
 				return;
 			}
 			SendPalette(g_view, palette, "settings page");
+		});
+	}
+
+	void SendHotkey(const char* a_why)
+	{
+		const std::string why = a_why ? a_why : "";
+		SKSE::GetTaskInterface()->AddTask([why]() {
+			if (!g_prismaUI || !g_view) {
+				spdlog::info("PrismaPanel: panel key kept for the next page load (no view)");
+				return;
+			}
+			InvokeHotkey(g_view, why.c_str());
 		});
 	}
 

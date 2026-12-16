@@ -71,6 +71,10 @@ namespace HonestWork::Core::ProfessionsRegistry
 	// ignoring case; 0 for an unknown hold or type. Call after MergeAll.
 	std::int32_t CountHoldSources(std::string_view a_hold, std::string_view a_resourceType);
 
+	// F40 etapa 3B: every hold the hold_sources files name, as written there
+	// (the merged object's order). Call after MergeAll.
+	std::vector<std::string> ListHolds();
+
 	// The task's resourceType, or an empty string when the task is unknown.
 	std::string TaskResourceType(std::string_view a_profession, std::string_view a_taskId);
 

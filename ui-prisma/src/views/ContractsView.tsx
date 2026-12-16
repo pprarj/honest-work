@@ -23,6 +23,7 @@ import {
   TIER_NUMERALS,
   capitalize,
   batchRangeFor,
+  contractOffersEnabled,
   taskUnavailableInVersion,
   miningQuoteFor,
   quoteCostText,
@@ -31,13 +32,21 @@ import {
   durationText,
   firewoodQuoteMatches,
   firewoodRouteReady,
-  firewoodTimingText,
+  firewoodQuoteText,
+  firewoodTag,
+  FIREWOOD_PENDING_TEXT,
+  defaultTask,
   guardBlockText,
   guardedContractText,
   isKnownReason,
   lowerFirst,
   noSource,
+  priceShortfallText,
   reasonId,
+  holdSourceCount,
+  offeredInHold,
+  emptyTierText,
+  tierBands,
   rowFor,
   sourceIndex,
   sourceTag,
@@ -47,6 +56,7 @@ import {
   tierName,
   tierOf,
   tierRank,
+  visibleTasks,
 } from "../model";
 
 interface Props {
@@ -71,7 +81,7 @@ export function ContractsView({ config, worker, sources, miningQuotes, sendOrder
   const [firewoodQuote, setFirewoodQuote] = useState<HwOutcome | null>(null);
   useEffect(() => {
     setFirewoodQuote(null);
-    if (!worker || worker.profession.toLowerCase() !== "laborer") return;
+    if (!worker || !contractOffersEnabled(worker.hold) || worker.profession.toLowerCase() !== "laborer") return;
     const slot = worker.slot;
     const token = `fw${++quoteSequence}`;
     const receive = (event: Event) => {
@@ -85,7 +95,7 @@ export function ContractsView({ config, worker, sources, miningQuotes, sendOrder
     HostBridge.note(`STUMP-QUOTE-REQUEST token=${token} slot=${slot}`);
     HostBridge.issueContract(slot, `quote:firewood:${token}`);
     return () => window.removeEventListener(HW_OUTCOME_EVENT, receive);
-  }, [worker?.slot, worker?.tier, worker?.canIssue]);
+  }, [worker?.slot, worker?.hold, worker?.profession, worker?.tier, worker?.canIssue]);
   const [taskId, setTaskId] = useState("");
   const [occupiedConfirm, setOccupiedConfirm] = useState<string | null>(null);
   useEffect(() => setOccupiedConfirm(null), [worker?.slot, taskId]);
@@ -97,15 +107,15 @@ export function ContractsView({ config, worker, sources, miningQuotes, sendOrder
     const index = sourceIndex(sources.sources);
     for (const t of config.tasks) {
       if (t.profession.toLowerCase() !== worker.profession.toLowerCase()) continue;
-      if (taskUnavailableInVersion(t.id)) continue;
-      const row = rowFor(index, t);
+      if (taskUnavailableInVersion(t.id, worker.hold)) continue;
+      const row = rowFor(index, t, worker.hold);
       if (row && isKnownReason(row)) continue;
       const key = `${t.id}|${row ? row.reason : "no-row"}`;
       if (notedUnknown.has(key)) continue;
       notedUnknown.add(key);
-      HostBridge.note(`task ${t.id} (${t.profession}) shows Unknown: ${row ? `reason '${row.reason}'` : "no source row"}, hold '${sources.hold}', holdSources ${t.holdSources ?? "absent"}`);
+      HostBridge.note(`task ${t.id} (${t.profession}) shows Unknown: ${row ? `reason '${row.reason}'` : "no source row"}, hold '${sources.hold}', holdSources ${holdSourceCount(t, worker.hold) ?? "absent"}`);
     }
-  }, [config.tasks, sources, worker?.profession]);
+  }, [config.tasks, sources, worker?.profession, worker?.hold]);
 
   if (!worker) {
     return (
@@ -118,42 +128,36 @@ export function ContractsView({ config, worker, sources, miningQuotes, sendOrder
     );
   }
 
-  const visible: HwTaskInfo[] = config.tasks.filter(
-    (t) => t.profession.toLowerCase() === worker.profession.toLowerCase() &&
-      // Keep the old combined task resolvable for saved contracts. New orders
-      // use the split catalog only when both replacements reached the host.
-      !(t.id.toLowerCase() === "labor_stone" &&
-        ["labor_quarry_stone", "labor_clay_deposit"].every(id => config.tasks.some(other => other.profession.toLowerCase() === "laborer" && other.id.toLowerCase() === id))),
-  );
-  const task: HwTaskInfo | undefined =
-    visible.find((t) => t.id === taskId) ?? visible.find((t) => !taskLocked(t, worker)) ?? visible[0];
+  // F40 etapa 17 (D460): one node per task name in the worker's hold; the regional task
+  // takes the place of the Whiterun one of the same name.
+  // F40 etapa 19 (D474): and only the tasks the hold has a source of; the others leave the page.
+  const visible: HwTaskInfo[] = visibleTasks(config.tasks, worker).filter((t) => offeredInHold(t, worker.hold));
+  const tierHold = worker.hold || sources?.hold || "";
+  const bandList = tierBands(visibleTasks(config.tasks, worker), worker.hold);
   // F3/F4 (etapa 10): ids matched without case; the hold is the worker's own, the source list's
   // only where the worker list has none (it said "THE HOLD" for Una and Aslaug before).
   const index = sourceIndex(sources?.sources);
   const rowOf = (t: HwTaskInfo): HwSourceRow | undefined => {
-    const row = rowFor(index, t);
+    const row = rowFor(index, t, worker.hold);
     // The deterministic material lot needs at least seven units for N > F > H > 0 and a lock.
     return t.id.toLowerCase() === "labor_building_materials" && row?.veins === -2 && row.units < 7
       ? { ...row, units: 0, reason: "NONE" } : row;
   };
+  const noneHere = (t: HwTaskInfo) => reasonId(rowOf(t)) === "NONE";
+  const task: HwTaskInfo | undefined =
+    visible.find((t) => t.id === taskId) ?? defaultTask(visible, (t) => taskLocked(t, worker), noneHere);
+  // F40 etapa 18 (D469): "nothing to fish in The Pale" is not said beside an open source of
+  // the same trade; the sentence then names the work.
+  const siblingOpen = !!task && visible.some((t) => t.id !== task.id && !noneHere(t));
   const loaded = sources != null;
   const hold = worker.hold || sources?.hold || "";
 
-  // Bands in tier order; a task with an unknown tier goes last, as it came.
-  const bands = new Map<number, HwTaskInfo[]>();
-  for (const t of visible) {
-    const r = tierRank(t.minTier);
-    const band = bands.get(r);
-    if (band) band.push(t);
-    else bands.set(r, [t]);
-  }
-  const ranks = [...bands.keys()].sort((a, b) => (a < 0 ? 99 : a) - (b < 0 ? 99 : b));
   const workerRank = tierRank(worker.tier);
   // Fase 26: hours and units of THIS worker's tier, not the base task.
   const tier = tierOf(config.tiers, worker);
   const mining = task?.profession.toLowerCase() === "miner";
-  const versionBlocked = task ? taskUnavailableInVersion(task.id) : false;
-  const sourceQuoted = !versionBlocked && mining;
+  const versionBlocked = task ? taskUnavailableInVersion(task.id, hold) : false;
+  const sourceQuoted = !versionBlocked && (mining || (worker.hold?.toLowerCase() === "the pale" && task?.id.toLowerCase() !== "labor_firewood"));
   const miningRow = miningQuotes?.hold.toLowerCase() === hold.toLowerCase()
     ? miningQuotes.quotes.find(q => q.taskId.toLowerCase() === task?.id.toLowerCase()) : undefined;
   const miningQuote = task && sourceQuoted ? miningQuoteFor(task, tier, miningRow) : null;
@@ -163,7 +167,7 @@ export function ContractsView({ config, worker, sources, miningQuotes, sendOrder
   const guardedPriceText = task ? sourceQuoted ? miningQuote && config.guardFee ? quoteCostText(miningQuote.cost, config.guardFee) : ""
     : guardedContractText(task, config.guardFee) : "";
   const duration = (t: HwTaskInfo) => durationText(t, tier, firewoodQuote ?? undefined);
-  const firewoodTiming = firewoodTimingText(firewoodQuote);
+  const firewoodText = firewoodQuoteText(firewoodQuote);
   const firewoodBlocked = task?.id.toLowerCase() === "labor_firewood" &&
     !firewoodRouteReady(firewoodQuote);
 
@@ -178,7 +182,7 @@ export function ContractsView({ config, worker, sources, miningQuotes, sendOrder
         </div>
         <div className="hw-hero-figures">
           <div className="hw-small-figure">
-            <span className="hw-small-value">{visible.filter((t) => !taskUnavailableInVersion(t.id) && !taskLocked(t, worker)).length} / {visible.length}</span>
+            <span className="hw-small-value">{visible.filter((t) => !taskUnavailableInVersion(t.id, hold) && !taskLocked(t, worker)).length} / {visible.length}</span>
             <span className="hw-small-label">Open to this tier</span>
           </div>
         </div>
@@ -196,21 +200,26 @@ export function ContractsView({ config, worker, sources, miningQuotes, sendOrder
           <section className="hw-card hw-contract-choices">
             <h2 className="hw-card-title">Work by tier</h2>
             <ol className="hw-bands">
-              {ranks.map((r) => {
+              {bandList.map((band) => {
+                const r = band.rank;
                 const open = workerRank < 0 || r < 0 || r <= workerRank;
-                const tasks = bands.get(r) ?? [];
+                const tasks = band.offered;
+                const empty = tasks.length === 0;
                 return (
                   <li key={r} className={open ? "hw-band" : "hw-band is-locked"}>
                     <div className="hw-band-head">
                       <span className="hw-band-node">{TIER_NUMERALS[r] ?? "?"}</span>
-                      <span className="hw-band-name">{tasks[0].minTierLabel || tierName(tasks[0].minTier)}</span>
-                      <span className="hw-band-state">{tasks.every(t => taskUnavailableInVersion(t.id)) ? "Not available in this version" : open ? "Open" : `Locked - needs a ${tasks[0].minTierLabel}`}</span>
+                      <span className="hw-band-name">{band.label}</span>
+                      <span className="hw-band-state">{empty ? "" : tasks.every(t => taskUnavailableInVersion(t.id, hold)) ? "Not available in this version" : open ? "Open" : `Locked - needs a ${band.minTierLabel}`}</span>
                     </div>
+                    {empty && <p className="hw-muted hw-band-empty">{emptyTierText(tierHold)}</p>}
                     <div className="hw-band-tasks">
                       {tasks.map((t) => {
-                        const unavailable = taskUnavailableInVersion(t.id);
+                        const unavailable = taskUnavailableInVersion(t.id, hold);
                         const locked = unavailable || taskLocked(t, worker);
-                        const tag = unavailable ? { label: "Not available in this version", tone: "muted", hint: "" } : sourceTag(rowOf(t), locked, loaded);
+                        const source = sourceTag(rowOf(t), locked, loaded);
+                        const tag = unavailable ? { label: "Not available in this version", tone: "muted", hint: "" }
+                          : t.id.toLowerCase() === "labor_firewood" ? firewoodTag(source, firewoodQuote) : source;
                         return (
                           <button
                             key={t.id}
@@ -221,7 +230,7 @@ export function ContractsView({ config, worker, sources, miningQuotes, sendOrder
                             <ContractImage id={t.id} />
                             <span className="hw-node-name">{t.label}</span>
                             <span className="hw-node-meta">
-                              {!unavailable && <span className="hw-node-hours">{duration(t)}{t.id.toLowerCase() === "labor_firewood" ? " + travel" : ""}</span>}
+                              {!unavailable && <span className="hw-node-hours">{duration(t)}</span>}
                               {tag && (
                                 <span className={`hw-tag hw-tag-${tag.tone}`} title={tag.hint}>
                                   {tag.label}
@@ -253,12 +262,15 @@ export function ContractsView({ config, worker, sources, miningQuotes, sendOrder
               Tier {TIER_NUMERALS[tierRank(task.minTier)] ?? "?"} - {task.minTierLabel} work
             </span>
             {!versionBlocked && <>
-            <SourceLine row={rowOf(task)} hold={hold} locked={taskLocked(task, worker)} loaded={loaded} profession={worker.profession} />
+            <SourceLine row={rowOf(task)} hold={hold} locked={taskLocked(task, worker)} loaded={loaded} profession={worker.profession}
+              taskLabel={siblingOpen ? task.label : ""}
+              firewoodQuote={task.id.toLowerCase() === "labor_firewood" ? firewoodQuote : undefined} />
             <div className="hw-contract-time">
-              <strong>{task.id.toLowerCase() === "labor_firewood" ? firewoodTiming.work : duration(task)}</strong>
-              {["labor_firewood", "herb_common"].includes(task.id.toLowerCase()) && <span>+ travel</span>}
+              <strong>{task.id.toLowerCase() === "labor_firewood" ? (firewoodQuote ? firewoodText.total : FIREWOOD_PENDING_TEXT) : duration(task)}</strong>
+              {task.id.toLowerCase() === "labor_firewood" && firewoodText.split && <span>{firewoodText.split}</span>}
+              {task.id.toLowerCase() === "herb_common" && <span>+ travel</span>}
             </div>
-            <p className="hw-muted hw-clock-note">{["labor_firewood", "herb_common"].includes(task.id.toLowerCase()) ? "Work time in game" : "Contract duration in game"}</p>
+            <p className="hw-muted hw-clock-note">{task.id.toLowerCase() === "herb_common" ? "Work time in game" : task.id.toLowerCase() === "labor_firewood" ? "Total time in game, travel included" : "Contract duration in game"}</p>
             <div className="hw-detail-figures">
               <Figure value={mining && !miningQuote ? "Unavailable" : `${unitsMin}-${unitsMax}`} label={task.id.toLowerCase() === "labor_firewood" ? "Expected units" : "Units"} />
               <Figure value={`${Math.round(task.incidentChance * 100)}%`} label="Incident" />
@@ -268,9 +280,13 @@ export function ContractsView({ config, worker, sources, miningQuotes, sendOrder
             {guardedPriceText && (
               <p className="hw-detail-line hw-contract-cost">{guardedPriceText}</p>
             )}
-            {sourceQuoted && <p className="hw-muted">{miningQuote
-              ? "Quote for one eligible source. Availability is checked again before charging."
-              : "No source quote available. Refresh Contracts before issuing."}</p>}
+            {/* F40 etapa 18 (D469): no "Refresh Contracts" - the panel has no such control. Without a
+                quote, an available source says the quote has not come; any other tag speaks for itself. */}
+            {sourceQuoted && (miningQuote
+              ? <p className="hw-muted">Quote for one eligible source. Availability is checked again before charging.</p>
+              : sourceTag(rowOf(task), taskLocked(task, worker), loaded)?.label === "Available"
+                ? <p className="hw-muted">No quote for this source yet - no contract can be issued until it arrives.</p>
+                : null)}
             {(task.ingredientCostPerUnit ?? 0) > 0 && (
               <p className="hw-detail-line">Ingredients: {goldWhole(task.ingredientCostPerUnit ?? 0)} gold a unit, at cost, in the price.</p>
             )}
@@ -281,7 +297,7 @@ export function ContractsView({ config, worker, sources, miningQuotes, sendOrder
               The price per unit is the reference value of the output, in whole gold: the game's own value, raised where
               needed so a higher tier's contract pays more than the tier below it, and always at least a gold over the
               tier below. The contract cost is worked out from the middle of the lot when it is issued, and may come
-              out lower where the site has few veins left.
+              out lower {priceShortfallText(rowOf(task))}.
             </p></details>
             {firewoodBlocked && <p className="hw-muted">{!firewoodQuote
               ? "Waiting for the work quote."
@@ -328,10 +344,14 @@ function SourceLine(props: {
   locked: boolean;
   loaded: boolean;
   profession: string;
+  taskLabel?: string;
+  firewoodQuote?: HwOutcome | null;
 }) {
-  const { row, hold, locked, loaded, profession } = props;
-  const tag = sourceTag(row, locked, loaded);
-  const text = sourceText(row, hold, profession);
+  const { row, hold, locked, loaded, profession, taskLabel, firewoodQuote } = props;
+  // F40 etapa 17 (D461): a firewood quote that refuses wins over the source's "Available".
+  const blocked = firewoodQuote != null && !firewoodRouteReady(firewoodQuote);
+  const tag = firewoodQuote !== undefined ? firewoodTag(sourceTag(row, locked, loaded), firewoodQuote) : sourceTag(row, locked, loaded);
+  const text = blocked && !locked ? "" : sourceText(row, hold, profession, taskLabel ?? "");
   if (!tag && !text) return null;
   return (
     <p className="hw-source-line">
@@ -353,6 +373,16 @@ function IssueButton(props: {
   firewoodToken: string;
 }) {
   const { task, worker, row, occupiedConfirm, setOccupiedConfirm, sendOrder, guardBlock } = props;
+  // F40 etapa 14 (D449): after a click the button stays off until the worker's
+  // state changes (the contract started) or 10 s pass (a refusal, said by the outcome).
+  const [sentKey, setSentKey] = useState("");
+  const liveKey = `${worker.slot}|${task.id}|${worker.state}|${worker.canIssue ? 1 : 0}`;
+  useEffect(() => {
+    if (!sentKey) return;
+    const timer = setTimeout(() => setSentKey(""), 10000);
+    return () => clearTimeout(timer);
+  }, [sentKey]);
+  const sent = sentKey !== "" && sentKey === liveKey;
   if (taskUnavailableInVersion(task.id)) {
     return <div className="hw-why">
       <p>Not available in this version</p>
@@ -438,17 +468,22 @@ function IssueButton(props: {
     <div className="hw-button-row">
       <button
         className="hw-button is-primary hw-button-wide"
-        onClick={() => sendOrder(`Contract: ${task.label} for ${worker.name}.`, () => HostBridge.issueContract(worker.slot, issueTask))}
+        disabled={sent}
+        onClick={() => {
+          setSentKey(liveKey);
+          sendOrder(`Contract: ${task.label} for ${worker.name}.`, () => HostBridge.issueContract(worker.slot, issueTask));
+        }}
       >
-        Issue contract
+        {sent ? "Issuing..." : "Issue contract"}
       </button>
       <button
         className="hw-button hw-button-wide"
-        disabled={guardBlock !== ""}
+        disabled={guardBlock !== "" || sent}
         title={guardBlock || "A bodyguard walks with the worker: a fee on top of the price, and a fifth of the risk of death."}
-        onClick={() =>
-          sendOrder(`Contract with a bodyguard: ${task.label} for ${worker.name}.`, () => HostBridge.issueContract(worker.slot, task.id, true))
-        }
+        onClick={() => {
+          setSentKey(liveKey);
+          sendOrder(`Contract with a bodyguard: ${task.label} for ${worker.name}.`, () => HostBridge.issueContract(worker.slot, task.id, true));
+        }}
       >
         With bodyguard
       </button>

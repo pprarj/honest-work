@@ -11,7 +11,6 @@ interface Props {
   workers: HwWorkerRow[] | null;
   history: HwHistoryPayload | null;
   selected: number | null;
-  poolSize: number;
   recruit: HwRecruitPayload | null;
   onSelect: (slot: number) => void;
   onRecruit: () => void;
@@ -22,18 +21,12 @@ interface Props {
 // has cost on the right, line 2 is the state at the full width of the card, wrapping to two
 // lines at most and never cut with an ellipsis, so it cannot cover the gold. The card grows
 // to fit. Candidates at the foot when the recruiter opened it.
-export function Sidebar({ workers, history, selected, poolSize, recruit, onSelect, onRecruit }: Props) {
-  const count = workers?.length ?? 0;
-  const cap = recruit?.cap ?? poolSize;
+export function Sidebar({ workers, history, selected, recruit, onSelect, onRecruit }: Props) {
   return (
     <aside className="hw-side">
       <div className="hw-side-head">
         <span className="hw-eyebrow">Workers</span>
-        {cap > 0 && (
-          <span className="hw-side-count">
-            {count} / {cap}
-          </span>
-        )}
+        {workers && <span className="hw-side-count">{workers.length}</span>}
       </div>
 
       {workers === null && <p className="hw-muted hw-side-empty">Waiting for the worker list...</p>}

@@ -4,7 +4,7 @@
 // GNU General Public License, version 3. See the LICENSE file at the repository root.
 
 import type { HwHistoryPayload, HwInitPayload, HwWorkerRow } from "../prisma-bridge";
-import { capitalize, gold, groupJournal, stateLine, stateTone, tierName, wordJournal } from "../model";
+import { capitalize, gold, groupJournal, holdGroups, stateLine, stateTone, tierName, wordJournal } from "../model";
 import { activeTask, ContractImage } from "../contract-media";
 import { LiveText } from "./LiveText";
 
@@ -75,16 +75,20 @@ export function Overview({ config, workers, history, onOpenWorker }: Props) {
         <section className="hw-card">
           <h2 className="hw-card-title">Workers</h2>
           {workers && workers.length === 0 && <p className="hw-muted">Nobody is hired yet.</p>}
-          {workers && workers.length > 0 && (
-            <ul className="hw-overview-workers">
-              {workers.map(w => <li key={w.slot}>
-                <button className="hw-worker-link" onClick={() => onOpenWorker(w.slot)}>
-                  <span><strong>{w.name}</strong><small>{capitalize(w.profession)} - {tierName(w.tier)}</small></span>
-                  <span className={`hw-state hw-tone-${stateTone(w.state)}`}><span className="hw-dot" /><LiveText text={stateLine(w)} /></span>
-                </button>
-              </li>)}
-            </ul>
-          )}
+          {/* F40 etapa 17 (D458): one subtitle per hold (name and how many), in the order of the hold bar. */}
+          {workers && workers.length > 0 && holdGroups(workers).map(g => (
+            <div key={g.hold} className="hw-overview-hold">
+              <h3 className="hw-overview-hold-title">{g.hold} <span className="hw-muted">({g.workers.length})</span></h3>
+              <ul className="hw-overview-workers">
+                {g.workers.map(w => <li key={w.slot}>
+                  <button className="hw-worker-link" onClick={() => onOpenWorker(w.slot)}>
+                    <span><strong>{w.name}</strong><small>{capitalize(w.profession)} - {tierName(w.tier)}</small></span>
+                    <span className={`hw-state hw-tone-${stateTone(w.state)}`}><span className="hw-dot" /><LiveText text={stateLine(w)} /></span>
+                  </button>
+                </li>)}
+              </ul>
+            </div>
+          ))}
         </section>
       </div>
     </div>

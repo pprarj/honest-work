@@ -89,9 +89,9 @@ std::string command;
 void ready(PrismaView v) { active->Invoke(v, "window.hwInit({})"); active->Invoke(v, "window.hwTheme('frost')"); }
 void hire(const char* argument) { command = argument; active->Invoke(activeView, "window.hwOutcome({action:'hire',code:'OK'})"); }
 
-void matrix(bool prisma, bool magelight, bool prismaWorks) {
+void matrix(bool prisma, bool magelight, bool prismaWorks, bool magelightWorks = true) {
     FakePrisma p; p.works = prismaWorks;
-    FakeML m;
+    FakeML m; m.works = magelightWorks;
     PanelHost h; active = &h;
     int closed = 0;
     std::deque<PanelHost::Task> tasks;
@@ -100,9 +100,12 @@ void matrix(bool prisma, bool magelight, bool prismaWorks) {
               "C:/Game/Data/Magelight/HonestWork/views/index.html");
     const auto view = h.CreateView("HonestWork-Panel/index.html", ready);
     activeView = view;
-    const bool useP = prisma && prismaWorks;
-    check(view == (useP ? 11 : magelight ? 22 : 0));
-    check(m.registrations == (!useP && magelight ? 1 : 0));
+    // Magelight is tried first when both hosts are installed; Prisma takes the
+    // panel only when Magelight is absent or refuses the view.
+    const bool useM = magelight && magelightWorks;
+    const bool useP = !useM && prisma && prismaWorks;
+    check(view == (useP ? 11 : useM ? 22 : 0));
+    check(m.registrations == (magelight ? 1 : 0));
     if (!view) { check(!h.Exists()); return; }
     check(h.IsHidden(view));
     h.RegisterJSListener(view, "hwHireCandidate", hire);
@@ -149,7 +152,8 @@ int RunPanelHostTests() {
         matrix(true, false, true); matrix(false, true, false);
         matrix(true, true, true); matrix(false, false, false);
         matrix(true, true, false); matrix(true, false, false);
-        std::cout << "PanelHost: " << checks << " checks; 6 synthetic host configurations\n";
+        matrix(true, true, true, false); matrix(false, true, false, false);
+        std::cout << "PanelHost: " << checks << " checks; 8 synthetic host configurations\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

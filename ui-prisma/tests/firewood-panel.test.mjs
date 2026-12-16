@@ -91,13 +91,11 @@ test("real component renders the captured quote in card/detail and emits its tok
   assert.equal(token(panel), "fw1");
   panel.receive(captured);
   const tree = panel.render();
-  assert.match(text(card(tree)), /~54 game min work/);
-  assert.match(text(card(tree)), /~54 game min work \+ travel/);
-  assert.match(text(detail(tree)), /~54 game min\+ travel/);
-  assert.doesNotMatch(text(tree), /out ~17|back ~17|Estimated travel/);
-  assert.doesNotMatch(text(tree), /~87 min/);
+  assert.match(text(card(tree)), /~87 game min \(54 work \+ 33 travel\)/);
+  assert.match(text(detail(tree)), /~87 game min\(54 work \+ 33 travel\)/);
+  assert.doesNotMatch(text(tree), /out ~17|back ~17|Estimated travel|\+ travel/);
   const issue = nodes(tree, n => n.type === "button" && text(n) === "Issue contract")[0];
-  assert.equal(issue.props.disabled, undefined);
+  assert.ok(!issue.props.disabled);
   issue.props.onClick();
   assert.deepEqual(panel.orders.at(-1), [0, "labor_firewood:quote:fw1"]);
   panel.close();
@@ -111,38 +109,37 @@ test("worker change and reopening reject late quotes and keep the current issue 
   const otherWorker = { ...worker, slot: 1, name: "Another" };
   panel.render(otherWorker);
   panel.receive(old);
-  assert.match(text(detail(panel.render(otherWorker))), /unavailable\+ travel/);
+  assert.match(text(detail(panel.render(otherWorker))), /^quote pending$/);
   panel.receive(forRequest(panel, captured, 0)); // right token, wrong slot
-  assert.match(text(detail(panel.render(otherWorker))), /unavailable\+ travel/);
+  assert.match(text(detail(panel.render(otherWorker))), /^quote pending$/);
   const current = forRequest(panel, captured, 1);
   panel.receive(current);
   const tree = panel.render(otherWorker);
-  assert.match(text(detail(tree)), /~54 game min\+ travel/);
+  assert.match(text(detail(tree)), /~87 game min\(54 work \+ 33 travel\)/);
   nodes(tree, n => n.type === "button" && text(n) === "Issue contract")[0].props.onClick();
   assert.deepEqual(panel.orders.at(-1), [1, `labor_firewood:quote:${current.arg.split("|")[4]}`]);
   panel.close();
   const reopened = mount();
   reopened.render(otherWorker);
   reopened.receive(current);
-  assert.match(text(detail(reopened.render(otherWorker))), /unavailable\+ travel/);
+  assert.match(text(detail(reopened.render(otherWorker))), /^quote pending$/);
   reopened.receive(forRequest(reopened, captured, 1));
-  assert.match(text(card(reopened.render(otherWorker))), /~54 game min work/);
+  assert.match(text(card(reopened.render(otherWorker))), /~87 game min \(54 work/);
   reopened.close();
 });
 
-test("component shows partial and legacy messages without presenting the total as work", () => {
+test("component shows partial and legacy messages without a made-up duration", () => {
   for (const arg of [captured.arg.replace("|0.271185|", "||"), captured.arg.split("|").slice(0, -2).join("|")]) {
     const panel = mount(); panel.render();
     panel.receive(forRequest(panel, { ...captured, arg }));
     const tree = panel.render();
-    assert.doesNotMatch(text(tree), /~87 min/);
     if (arg.endsWith("work_route_v1")) {
-      assert.match(text(card(tree)), /~54 game min work/);
-      assert.match(text(detail(tree)), /~54 game min\+ travel/);
+      assert.match(text(card(tree)), /~87 game min \(54 work/);
+      assert.match(text(detail(tree)), /~87 game min\(54 work \+ 33 travel\)/);
       assert.doesNotMatch(text(card(tree)), /out unavailable|back ~17/);
     } else {
       assert.match(text(card(tree)), /unavailable/);
-      assert.match(text(detail(tree)), /unavailable\+ travel/);
+      assert.match(text(detail(tree)), /^unavailable$/);
     }
     panel.close();
   }

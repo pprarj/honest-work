@@ -21,8 +21,9 @@ test("expired and legacy Firewood keep the real state and reopen on the active w
 });
 
 test("valid countdown and all pickup codes retain their prior wording and selection", () => {
+  // F40 etapa 14 (D444): the travel states count down to the promised time too.
   for (const state of ["Setting out", "Traveling out", "Returning"]) {
-    assert.equal(stateLine({ state, hoursLeft: 0.5 } as any), state);
+    assert.equal(stateLine({ state, hoursLeft: 0.5 } as any), `${state}, ~30 min left`);
   }
   assert.equal(stateLine({ state: "At work", hoursLeft: 0.5 } as any), "At work, ~30 min left");
   assert.equal(hoursLeftText(0.5), "~30 min left");

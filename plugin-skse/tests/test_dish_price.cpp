@@ -166,6 +166,13 @@ namespace
 		Check(D::ReferenceOf(rungs, 0) == 10.0f, "no tier below the first", 0);
 		// 10 x (10 x 1) = 100 below; x 1.15 / 10 / 1 = 11.5, up to 12.
 		Check(D::ReferenceOf(rungs, 1) == 12.0f, "the second climbs over the first", 0);
+		D::Rung regional = rungs[0];
+		regional.minContracts = D::RankForResource("pale_salmon", 0);
+		regional.game = 1000000.0f;
+		rungs.push_back(regional);
+		Check(D::ReferenceOf(rungs, 1) == 12.0f, "regional item mods preserve legacy prices", 0);
+		Check(D::ReferenceOf(rungs, 2) == 1000000.0f, "regional price still follows its item", 0);
+		Check(D::RankForResource("fish_river", 5) == 5, "legacy rank unchanged", 0);
 	}
 }
 

@@ -302,6 +302,7 @@ namespace HonestWork::Core::ProfessionsRegistry
 		json g_professions = json::object();
 		json g_contractTypes = json::object();
 		json g_holdSources = json::object();  // D105
+		std::vector<std::string> g_holdNames;  // F40 etapa 3B: the holds as written in the data
 		json g_candidatePools = json::object();  // D161
 
 		std::string ToLower(std::string_view a_text)
@@ -882,9 +883,14 @@ namespace HonestWork::Core::ProfessionsRegistry
 			WriteMergedFile(kOutputPath, output);
 
 			json lowered = LowercaseKeys(output["holdSources"], "holdSources");
+			std::vector<std::string> names;
+			for (const auto& [hold, sources] : output["holdSources"].items()) {
+				names.push_back(hold);
+			}
 			{
 				std::unique_lock lock(g_registryLock);
 				g_holdSources = std::move(lowered);
+				g_holdNames = std::move(names);
 			}
 
 			for (const auto& [hold, sources] : output["holdSources"].items()) {
@@ -1068,6 +1074,11 @@ namespace HonestWork::Core::ProfessionsRegistry
 			const json* tier = Child(row, "mintier");
 			const json* tierRow = tier && tier->is_string() ? Tier(a_profession, tier->get<std::string>()) : nullptr;
 			rung.minContracts = AsInt(Child(tierRow, "minContracts"), -1);
+			// Regional alternatives must not become a price rung for legacy tasks.
+			const json* resource = Child(row, "resourceType");
+			if (resource && resource->is_string()) {
+				rung.minContracts = DishPrice::RankForResource(resource->get<std::string>(), rung.minContracts);
+			}
 			if (i == static_cast<std::size_t>(index)) {
 				mine = i;
 			}
@@ -1108,6 +1119,12 @@ namespace HonestWork::Core::ProfessionsRegistry
 	{
 		std::shared_lock lock(g_registryLock);
 		return CountSourcesLocked(a_hold, a_resourceType);
+	}
+
+	std::vector<std::string> ListHolds()
+	{
+		std::shared_lock lock(g_registryLock);
+		return g_holdNames;
 	}
 
 	std::string TaskResourceType(std::string_view a_profession, std::string_view a_taskId)

@@ -91,7 +91,7 @@ string Function ChangeHouse(Actor akWorker, string asHouse) global
     if !akWorker || StorageUtil.GetStringValue(akWorker, "WOSK_Profession", "") != "cook"
         return "NOT_COOK"
     endIf
-    if asHouse == "" || !OwnsHouse(asHouse)
+    if asHouse == "" || HouseHold(asHouse) != WOSK_ControllerScript.WorkerHold(akWorker) || !OwnsHouse(asHouse)
         return "NOT_OWNED"
     endIf
     if StorageUtil.GetStringValue(akWorker, "WOSK_House", "") == asHouse
@@ -109,6 +109,9 @@ string Function ChangeHouse(Actor akWorker, string asHouse) global
 EndFunction
 
 Bool Function OwnsHouse(string asHouse) global
+    if asHouse == "heljarchen_hall"
+        return WOSK_Pale.OwnsEstate()
+    endIf
     if asHouse == "breezehome"
         Cell house = Game.GetFormFromFile(0x000165A8, "Skyrim.esm") as Cell
         Faction playerFaction = Game.GetFormFromFile(0x00000DB1, "Skyrim.esm") as Faction
@@ -146,6 +149,9 @@ EndFunction
 ; 0x0010C061, which is not persistent). Tundra Homestead: its center marker
 ; ccEEJSSE001_CenterMarkerRef 0x00F99.
 ObjectReference Function HomeMarker(string asHouse) global
+    if asHouse == "heljarchen_hall"
+        return WOSK_Pale.HouseMarker()
+    endIf
     if asHouse == "breezehome"
         return Game.GetFormFromFile(0x0001F88E, "Skyrim.esm") as ObjectReference
     elseIf asHouse == "tundra_homestead" && TundraLoaded()
@@ -165,12 +171,15 @@ EndFunction
 
 ; A zone that belongs to a house - never picked at random.
 Bool Function IsHouseZone(string asSourceId) global
-    return asSourceId == "breezehome_kitchen" || asSourceId == "tundra_homestead_kitchen"
+    return asSourceId == "breezehome_kitchen" || asSourceId == "tundra_homestead_kitchen" || asSourceId == "heljarchen_hall_kitchen"
 EndFunction
 
 ; The house a kitchen zone belongs to ("breezehome_kitchen" -> "breezehome"); "" for any
 ; other source. The inverse of KitchenZone.
 string Function HouseOfKitchen(string asSourceId) global
+    if asSourceId == "heljarchen_hall_kitchen"
+        return "heljarchen_hall"
+    endIf
     if asSourceId == "breezehome_kitchen"
         return "breezehome"
     elseIf asSourceId == "tundra_homestead_kitchen"
@@ -192,6 +201,9 @@ string Function KitchenWornOutText(string asHouse, Int aiHours) global
 EndFunction
 
 string Function HouseName(string asHouse) global
+    if asHouse == "heljarchen_hall"
+        return "Heljarchen Hall"
+    endIf
     if asHouse == "breezehome"
         return "Breezehome"
     elseIf asHouse == "tundra_homestead"
@@ -206,6 +218,9 @@ EndFunction
 ; the house), and the first spelling it met came back for "Breezehome" in the
 ; notice of the rodada 2 (V057, print 211050). A longer literal is its own string.
 string Function MovedIntoText(string asName, string asHouse) global
+    if asHouse == "heljarchen_hall"
+        return asName + " moved into Heljarchen Hall."
+    endIf
     if asHouse == "breezehome"
         return asName + " moved into Breezehome."
     elseIf asHouse == "tundra_homestead"
@@ -244,11 +259,16 @@ string Function WorkerHouse(Actor akWorker) global
     if !akWorker
         return ""
     endIf
+    string hold = WOSK_ControllerScript.WorkerHold(akWorker)
     string stored = StorageUtil.GetStringValue(akWorker, "WOSK_House", "")
-    if stored != "" && OwnsHouse(stored)
+    ; A running legacy contract keeps its saved residence through collection.
+    if stored != "" && StorageUtil.GetStringValue(akWorker, "WOSK_Contract", "IDLE") != "IDLE"
         return stored
     endIf
-    string owned = OwnedHouse()
+    if stored != "" && HouseHold(stored) == hold && OwnsHouse(stored)
+        return stored
+    endIf
+    string owned = ChosenHouseForHold(hold)
     if owned != stored
         Debug.Trace("WOSK_PlayerHouse: " + akWorker + " house '" + stored + "' -> '" + owned + "'")
         if owned != ""
@@ -263,8 +283,11 @@ EndFunction
 ; Hire (D223): the worker's home becomes the house marker and he is moved
 ; there at once, on the sandbox that keeps him inside.
 Bool Function MoveIn(Actor akWorker, string asHouse) global
+    if asHouse == "heljarchen_hall" && !WOSK_Pale.KitchenReady()
+        return false
+    endIf
     ObjectReference marker = HomeMarker(asHouse)
-    if !akWorker || !marker
+    if !akWorker || !marker || HouseHold(asHouse) != WOSK_ControllerScript.WorkerHold(akWorker) || !OwnsHouse(asHouse)
         Debug.Trace("WOSK_PlayerHouse: MoveIn refused - worker=" + akWorker + " house='" + asHouse + "' marker=" + marker)
         return false
     endIf
@@ -291,9 +314,15 @@ Function StayHome(Actor akWorker) global
     endIf
 EndFunction
 
+; D435: leaving home also ends the hour check of the hold at home and moves
+; the send on (WOSK_WorkerAliasScript._EndHomeHoldCheck does the same), for
+; every profession that leaves by this path.
 Function LeaveHome(Actor akWorker) global
     if akWorker
         ActorUtil.RemovePackageOverride(akWorker, HomeSandbox())
+        StorageUtil.UnsetFloatValue(akWorker, "WOSK_HomeHoldCheckAt")
+        StorageUtil.UnsetIntValue(akWorker, "WOSK_HomeHoldCheckSend")
+        StorageUtil.SetIntValue(akWorker, "WOSK_HomeSend", StorageUtil.GetIntValue(akWorker, "WOSK_HomeSend", 0) + 1)
     endIf
 EndFunction
 
@@ -301,7 +330,21 @@ EndFunction
 ; works at during a contract. Breezehome: 0x0010C061 (CraftingCookingPotSmNoHandle,
 ; not persistent, enabled by WhiterunPlayerHouseDecorateKitchen). Tundra Homestead:
 ; 0x0000090F (persistent). None when the house has none or the plugin is not loaded.
+; F40 etapa 14 (D445): the house has a kitchen the cook can be sent to. Heljarchen
+; Hall by its persistent references (WOSK_Pale.KitchenBuilt), the others by a
+; live pot.
+Bool Function KitchenUsable(string asHouse) global
+    if asHouse == "heljarchen_hall"
+        return WOSK_Pale.KitchenBuilt()
+    endIf
+    ObjectReference pot = CookingPot(asHouse)
+    return pot && !pot.IsDisabled() && !pot.IsDeleted()
+EndFunction
+
 ObjectReference Function CookingPot(string asHouse) global
+    if asHouse == "heljarchen_hall"
+        return WOSK_Pale.CookingPot()
+    endIf
     if asHouse == "breezehome"
         return Game.GetFormFromFile(0x0010C061, "Skyrim.esm") as ObjectReference
     elseIf asHouse == "tundra_homestead" && TundraLoaded()
@@ -401,4 +444,37 @@ Function _SetHouse(Actor akWorker, string asHouse) global
     StorageUtil.SetStringValue(akWorker, "WOSK_House", asHouse)
     ; Per worker: read first by WOSK_WorkerAliasScript._HomeTarget.
     StorageUtil.SetFormValue(akWorker, "WOSK_WorkerHome", HomeMarker(asHouse))
+EndFunction
+
+string Function HouseHold(string asHouse) global
+    if asHouse == "heljarchen_hall"
+        return "The Pale"
+    endIf
+    if asHouse == "breezehome" || asHouse == "tundra_homestead"
+        return "Whiterun"
+    endIf
+    return ""
+EndFunction
+
+string Function ChosenHouseForHold(string asHold) global
+    if asHold == "Whiterun"
+        return ChosenHouse()
+    elseIf asHold == "The Pale" && OwnsHouse("heljarchen_hall") && WOSK_Pale.KitchenReady()
+        return "heljarchen_hall"
+    endIf
+    return ""
+EndFunction
+
+string Function OwnedHousesForHold(string asHold) global
+    if asHold == "Whiterun"
+        return OwnedHouses()
+    endIf
+    return ChosenHouseForHold(asHold)
+EndFunction
+
+string Function NeedsHouseInHoldText(string asName, string asHold) global
+    if asHold == "The Pale"
+        return asName + " needs your Heljarchen Hall with an enabled kitchen to live and cook in."
+    endIf
+    return NeedsHouseText(asName)
 EndFunction
