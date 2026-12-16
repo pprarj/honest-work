@@ -367,7 +367,7 @@ EndFunction
 ; Whether every reference a cold source needs resolves now. Persistence flags
 ; read in the masters (F40 etapa 2B): the shore 0A38EB and the quarry furniture
 ; are persistent; the salmon spawn 1081BB, the goat 07AB7E, the quarry nodes and
-; the three flowers are not (the flowers only through HonestWork_F40Sources.esp,
+; the three flowers are not (the flowers only through HonestWork_Sources.esp,
 ; whose override can lose to a later plugin).
 ; ASSUMPTION: GetFormFromFile returns None for a non-persistent reference whose
 ; cell is not loaded; not measured in game (TESTPLAN F40.2B.1).
@@ -575,7 +575,7 @@ EndFunction
 
 ; Readiness and quote selection use the same catalog destination as issuance.
 ; F40 etapa 18 (D464): the destination is the plant 083CEE itself (persistent through
-; HonestWork_F40Sources.esp, a navmesh vertex 121 units away). The marker 0876E7 used
+; HonestWork_Sources.esp, a navmesh vertex 121 units away). The marker 0876E7 used
 ; before is the firewood marker by the chopping block and has no plant near it. With no
 ; reachable plant to go to the source is not ready and the panel says Unavailable.
 ; TODO-VERIFY: 083CEE (Skyrim.esm) - persistent plant in Tamriel, read offline.
