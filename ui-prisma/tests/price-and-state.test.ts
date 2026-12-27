@@ -108,7 +108,9 @@ test("PST05 the page prints a price with no decimal, and says so in the contract
   assert.equal(goldWhole(0), "0");
   assert.match(contracts, /goldWhole\(task\.basePricePerUnit\)/);
   assert.match(contracts, /goldWhole\(task\.ingredientCostPerUnit/);
-  assert.match(contracts, /contractText\(task\)/);
+  assert.match(contracts, /contractText\(t\)/);
+  assert.match(contracts, /offer\.price/);
+  assert.match(contracts, /selectedOffer\.price/);
   assert.doesNotMatch(contracts, /goldUnit|money\(/);
 });
 

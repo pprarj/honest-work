@@ -56,7 +56,7 @@ export function HoldBar({ workers, hold, selected, legend, onHold, onWorker }: P
               <input type="radio" name="hw-worker" value={w.slot} checked={selected === w.slot} onChange={() => onWorker(w.slot)} />
               <span className="hw-worker-card-name">{w.name}</span>
               <span className="hw-worker-card-trade">{capitalize(w.profession)} - {tierName(w.tier)}</span>
-              <span className={`hw-state hw-state-card hw-tone-${stateTone(w.state)}`}>
+              <span className={`hw-state hw-state-card hw-tone-${stateTone(w.state)}`} title={stateLine(w)}>
                 <span className="hw-dot" />
                 <LiveText text={stateLine(w)} />
               </span>

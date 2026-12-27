@@ -163,7 +163,9 @@ Function WearRod(Actor akWorker, string asProfession) global
         return
     endIf
     Weapon rod = FishingCCRod()
-    if !rod
+    ; D500: with the fishing rod in her hands she does not carry this one at all. A mod
+    ; that draws carried weapons on the body would show it even when it is not equipped.
+    if !rod || WOSK_PaleWork.HasRod(akWorker)
         return
     endIf
     if StorageUtil.GetStringValue(akWorker, KeyRod(), "") == ""

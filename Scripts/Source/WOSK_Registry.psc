@@ -19,6 +19,12 @@ ScriptName WOSK_Registry Hidden
 ; A missing profession, tier, task, output, row or field returns the default,
 ; and so does a field holding the wrong JSON type. Indexes are 0-based.
 
+; Which build these scripts are, written in the Papyrus log on every load. The
+; DLL writes the same words in HonestWork.log (HONESTWORK_BUILD_LABEL).
+string Function BuildLabel() global
+    return "2.1.0"
+EndFunction
+
 Int Function FindTaskIndex(string asProfession, string asTaskId) global native
 ; -1 when the profession or the task id does not exist.
 

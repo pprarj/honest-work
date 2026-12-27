@@ -44,6 +44,7 @@ String Property PENDING_DELETE_KEY = "WOSK_PendingDelete" Auto Hidden
 
 Function OnPlayerLoadGameHandler()
     WorkerPoolSize = WorkerPoolCount()
+    Debug.Trace("WOSK_Controller: Honest Work scripts " + WOSK_Registry.BuildLabel() + " - game loaded")
     Debug.Trace("WOSK_Controller: OnPlayerLoadGame -> RefreshLedger")
     SweepPendingDeletes()
     WOSK_Backpack.OnGameLoaded()
@@ -183,6 +184,7 @@ EndFunction
 ; filled yet.
 Event OnInit()
     WorkerPoolSize = WorkerPoolCount()
+    Debug.Trace("WOSK_Controller: Honest Work scripts " + WOSK_Registry.BuildLabel() + " - started")
     RegisterForSingleUpdate(10.0)
     ArmPoolClock()
 EndEvent
@@ -224,7 +226,8 @@ EndFunction
 
 Function RefreshLedger()
     string text = WOSK_LedgerScript.BuildLedgerText(WorkerPool, WorkerPoolCount())
-    if LedgerBook
+    ; Without the Lodestone DLL the call only fills the log with errors.
+    if LedgerBook && SKSE.GetPluginVersion("Lodestone") > 0
         Lodestone.SetBookText(LedgerBook, text)
     endIf
 EndFunction
@@ -308,7 +311,7 @@ Int Function RefreshWorkerList()
             endIf
             ; Fase 31 (D248): the dismissal fee, shown before the Dismiss button. Same
             ; pseudo-outcome channel as the gear; the amount rides in the number.
-            WOSK_Panel.SetOutcome("fee", slots[g], "", "", ga.DismissalFee())
+            WOSK_Panel.SetOutcome("fee", slots[g], "", ga.GetActorRef().GetDisplayName(), ga.DismissalFee())
             ; Fase 33 etapa 2 (D267): the cook's house and the houses to choose from; the
             ; number says whether the change is open now (no contract running).
             if professions[g] == "cook"
@@ -2497,10 +2500,14 @@ Int Function HireFromPool(Int aiSpot)
         candidate = (CandidatePool.GetAlias(aiSpot) as ReferenceAlias).GetActorRef()
     endIf
     if candidate && WorkerHold(candidate) != _recruiterHold
-        RefreshRecruitList("Talk to the Hiring Agent in that worker's hold.")
+        string wrongHold = "Talk to the Hiring Agent in that worker's hold."
+        RefreshRecruitList(wrongHold)
+        WOSK_PanelBridgeScript.ReportOutcome("hire", aiSpot, "REFUSED", wrongHold, 0)
         return -1
     endIf
     Int slot = -1
+    Int paid = 0
+    string hiredName = ""
     string outcome = ""
     if !candidate
         outcome = "That candidate is no longer available."
@@ -2522,6 +2529,8 @@ Int Function HireFromPool(Int aiSpot)
             slot = HireCandidate(candidate)
             if slot >= 0
                 outcome = name + " hired for " + price + " gold."
+                hiredName = name
+                paid = price
             else
                 outcome = "Could not hire " + name + "."
             endIf
@@ -2529,6 +2538,12 @@ Int Function HireFromPool(Int aiSpot)
     endIf
     Debug.Trace("WOSK_Controller: HireFromPool(" + aiSpot + ") -> slot " + slot + ": " + outcome)
     RefreshRecruitList(outcome)
+    ; The list is a snapshot; the receipt identifies the candidate's spot.
+    if slot >= 0
+        WOSK_PanelBridgeScript.ReportOutcome("hire", aiSpot, "HIRED", hiredName, paid)
+    else
+        WOSK_PanelBridgeScript.ReportOutcome("hire", aiSpot, "REFUSED", outcome, 0)
+    endIf
     return slot
 EndFunction
 
@@ -2589,6 +2604,19 @@ Bool Function RequestContract(Int aiAliasIndex, string asTaskId, Bool abConfirmO
         endIf
         return false
     endIf
+    if StringUtil.Find(asTaskId, "quote:pale:") == 0
+        if aiAliasIndex < 0 || aiAliasIndex >= WorkerPoolCount()
+            return false
+        endIf
+        string request = StringUtil.Substring(asTaskId, StringUtil.GetLength("quote:pale:"))
+        Int separator = StringUtil.Find(request, ":")
+        WOSK_WorkerAliasScript routeAlias = WorkerPool.GetAlias(aiAliasIndex) as WOSK_WorkerAliasScript
+        if separator > 0 && routeAlias
+            routeAlias.PushPaleRouteQuote(aiAliasIndex, StringUtil.Substring(request, 0, separator), StringUtil.Substring(request, separator + 1))
+            return true
+        endIf
+        return false
+    endIf
     ; Fase 33 etapa 2 (D267): "house:<id>" is the cook's house order, not a task.
     if StringUtil.GetLength(asTaskId) > 6 && StringUtil.Substring(asTaskId, 0, 6) == "house:"
         return _HouseOrder(aiAliasIndex, StringUtil.Substring(asTaskId, 6))
@@ -2610,6 +2638,10 @@ Bool Function RequestContract(Int aiAliasIndex, string asTaskId, Bool abConfirmO
     ReferenceAlias a = WorkerPool.GetAlias(aiAliasIndex) as ReferenceAlias
     if !a
         return false
+    endIf
+    Int paleQuote = StringUtil.Find(taskId, ":pale:")
+    if paleQuote > 0
+        return (a as WOSK_WorkerAliasScript).IssueQuotedPaleRoute(StringUtil.Substring(taskId, 0, paleQuote), StringUtil.Substring(taskId, paleQuote + 6), guarded)
     endIf
     if quoteToken != ""
         return (a as WOSK_WorkerAliasScript).IssueQuotedFirewood(quoteToken, abConfirmOccupied)

@@ -34,7 +34,7 @@ import { WorkerView } from "./views/WorkerView";
 import { ContractsView } from "./views/ContractsView";
 import { RecruitView } from "./views/RecruitView";
 import { HoldBar } from "./views/HoldBar";
-import { headerHold, holdOf, holdMemoryKey, initialTabFor, isPanelHotkey, keepSelection, parseGear, parseHouse, pickForHold, recruitEmployed, recruitHold, recruitSignOn, stepHold, stepWorkerInHold, wordOutcome, withoutHiding, workersInHold, type GearInfo, type HouseInfo } from "./model";
+import { headerHold, holdOf, holdMemoryKey, initialTabFor, isPanelHotkey, keepSelection, parseGear, parseHouse, pickForHold, recruitEmployed, recruitHold, recruitSignOn, sameHold, stepHold, stepWorkerInHold, wordOutcome, workersInHold, type GearInfo, type HouseInfo } from "./model";
 
 // Fase 17 (D167): full-screen panel - workers in a fixed left column, tabs on
 // top. The page draws and captures clicks; every rule stays in Papyrus.
@@ -56,10 +56,15 @@ export interface Answer {
   text: string;
   // The line a recruit list with nobody in it carries (D235).
   emptyList?: boolean;
+  scope?: OrderScope;
 }
 
+type OrderScope = { action: "issue"; worker: HwWorkerRow } |
+  { action: "hire"; spot: number; name: string; hold: string };
+type HireReceipt = Extract<OrderScope, { action: "hire" }> & { id: number; hired: boolean };
+
 // Gives the views one way to send an order: the request and the line together.
-export type SendOrder = (text: string, request: () => void) => void;
+export type SendOrder = (text: string, request: () => void, scope?: OrderScope) => void;
 
 const ANSWER_WAIT_MS = 12000;
 
@@ -84,8 +89,12 @@ export default function App() {
   const [selected, setSelected] = useState<number | null>(null);
   const [contractsVisit, setContractsVisit] = useState(0);
   const [recruit, setRecruit] = useState<HwRecruitPayload | null>(null);
-  // Fase 32 (D254): the spots whose Hire is in flight, off the list until Papyrus answers.
-  const [hiding, setHiding] = useState<ReadonlySet<number>>(new Set());
+  const [hires, setHires] = useState<Record<number, HireReceipt>>({});
+  const hiresRef = useRef(hires);
+  const [issues, setIssues] = useState<Record<number, { worker: HwWorkerRow; accepted: boolean }>>({});
+  // The task open on the contracts page of each worker, while the panel is open: issuing
+  // rebuilds that page, and it must come back on the same task (D499).
+  const [openTasks, setOpenTasks] = useState<Record<number, { name: string; taskId: string }>>({});
   const [followers, setFollowers] = useState<HwFollowersPayload | null>(null);
   const [workers, setWorkers] = useState<HwWorkerRow[] | null>(null);
   const [sourcesByHold, setSourcesByHold] = useState<Record<string, HwSourcesPayload>>({});
@@ -93,12 +102,11 @@ export default function App() {
   const [history, setHistory] = useState<HwHistoryPayload | null>(null);
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [gear, setGear] = useState<Record<number, GearInfo>>({});
-  const [fee, setFee] = useState<Record<number, number>>({});
+  const [fee, setFee] = useState<Record<number, { name: string; hold: string; amount: number }>>({});
   const [houses, setHouses] = useState<Record<number, HouseInfo>>({});
   const answerId = useRef(0);
   // The outcome listener is installed once; it reads names from here.
   const workersRef = useRef<HwWorkerRow[] | null>(null);
-  workersRef.current = workers;
   // Fase 30: set by the hotkey opening (the host clears the Recruit list with a
   // null), consumed by the next worker list. The recruiter's opening and the
   // worker's own dialogue name their tab themselves and cancel it.
@@ -106,7 +114,14 @@ export default function App() {
   // F40 etapa 18 (D470): set by the agent's first list of an opening (recruitSignOn).
   const signOn = useRef(false);
   useEffect(() => {
-    const hidden = () => { signOn.current = false; };
+    const hidden = () => {
+      signOn.current = false;
+      hiresRef.current = {};
+      setHires({});
+      setIssues({});
+      setOpenTasks({});
+      setAnswer(null);
+    };
     window.addEventListener(HW_PANEL_HIDDEN_EVENT, hidden);
     return () => window.removeEventListener(HW_PANEL_HIDDEN_EVENT, hidden);
   }, []);
@@ -131,14 +146,17 @@ export default function App() {
   // while the panel stays open, and never switches tabs by itself.
   useHostEvent<HwWorkersPayload | null>(HW_WORKERS_EVENT, (d) => {
     const rows = d ? d.workers : null;
+    workersRef.current = rows;
     setWorkers(rows);
+    setIssues(current => Object.fromEntries(Object.entries(current).filter(([slot, order]) =>
+      !order.accepted || !rows?.some(row => row.slot === Number(slot) && !row.canIssue &&
+        row.name === order.worker.name && sameHold(row.hold, order.worker.hold)))));
     // Fase 30: the first list after a hotkey opening picks the tab by what the
     // player has going on (initialTabFor); a list that arrives later never moves it.
     if (openPending.current) {
       openPending.current = false;
       const start = initialTabFor(rows);
       setTab(start.tab);
-      workersRef.current = rows;
       if (start.slot !== null) pickWorker(start.slot);
       // The answer of the last visit belongs to the last visit.
       setAnswer(null);
@@ -149,8 +167,8 @@ export default function App() {
   useHostEvent<HwFollowersPayload | null>(HW_FOLLOWERS_EVENT, (d) => {
     setFollowers(d);
     if (d && d.message) {
-      answerId.current += 1;
-      setAnswer({ id: answerId.current, kind: "info", text: d.message });
+      const id = ++answerId.current;
+      setAnswer(current => current?.scope && current.kind === "pending" ? current : { id, kind: "info", text: d.message });
     }
   });
   useHostEvent<HwSourcesPayload | null>(HW_SOURCES_EVENT, d => {
@@ -162,7 +180,7 @@ export default function App() {
   useHostEvent<HwHistoryPayload | null>(HW_HISTORY_EVENT, setHistory);
   useHostEvent<HwOutcome>(HW_OUTCOME_EVENT, (o) => {
     if (!o) return;
-    if ((o.action || "").toLowerCase() === "firewoodquote") return;
+    if (["firewoodquote", "paleroutequote"].includes((o.action || "").toLowerCase())) return;
     // Fase 26 (D228): the worker's own dialogue ("I have a new job for you")
     // opens the panel on THAT worker and on the Contracts tab. It is a word to
     // the page, not an answer to an order: nothing is worded or shown.
@@ -185,12 +203,50 @@ export default function App() {
       return;
     }
     // Fase 31 (D248): what dismissing the worker in a slot costs, in the number.
-    if ((o.action || "").toLowerCase() === "fee") {
-      setFee((cur) => ({ ...cur, [o.slot]: o.number }));
+    const action = o.action.toLowerCase();
+    const code = o.code.toUpperCase();
+    const row = workersRef.current?.find(w => w.slot === o.slot);
+    if (row && ((action === "fee" && (!o.arg || o.arg === row.name)) ||
+        (action === "dismiss" && (code === "GOLD" || code === "PENSION_GOLD")))) {
+      setFee(cur => ({ ...cur, [o.slot]: { name: row.name, hold: row.hold, amount: o.number } }));
+    }
+    if (action === "fee") {
       return;
     }
-    const name = workersRef.current?.find((w) => w.slot === o.slot)?.name ?? "";
+    if (action === "hire") {
+      const hire = hiresRef.current[o.slot];
+      if (!hire || hire.hired) return;
+      const worded = wordOutcome(o, hire.name);
+      const next = { ...hiresRef.current };
+      if (worded.ok) next[o.slot] = { ...hire, hired: true };
+      else delete next[o.slot];
+      hiresRef.current = next;
+      setHires(next);
+      setAnswer(current => current?.id === hire.id
+        ? { ...current, kind: worded.ok ? "ok" : "refused", text: worded.text } : current);
+      return;
+    }
+    const name = row?.name ?? "";
     const worded = wordOutcome(o, name);
+    if (action === "issue") {
+      setIssues(current => {
+        const order = current[o.slot];
+        if (!order) return current;
+        const sameWorker = row && row.name === order.worker.name && sameHold(row.hold, order.worker.hold);
+        if (worded.ok && (!sameWorker || row.canIssue)) {
+          return { ...current, [o.slot]: { ...order, accepted: true } };
+        }
+        const next = { ...current };
+        delete next[o.slot];
+        return next;
+      });
+      setAnswer(current => {
+        if (current?.scope?.action !== "issue" || current.scope.worker.slot !== o.slot) return current;
+        const result = wordOutcome(o, current.scope.worker.name);
+        return { ...current, kind: result.ok ? "ok" : "refused", text: result.text };
+      });
+      return;
+    }
     answerId.current += 1;
     setAnswer({ id: answerId.current, kind: worded.ok ? "ok" : "refused", text: worded.text });
   });
@@ -203,15 +259,23 @@ export default function App() {
       setContractsVisit((visit) => visit + 1);
     }
     else if (d.canHire) openPending.current = false;
-    // Any list from Papyrus is the truth: what was hidden for a Hire comes back if the list has it.
-    setHiding(new Set());
-    setRecruit(d);
-    // The hire answer arrives as the refreshed list's message (D104).
+    setRecruit(current => {
+      // A list taken before a successful hire can arrive after its receipt.
+      // Do not bring the same candidate or its old count back into the hold.
+      const stale = d && current && sameHold(d.hold, current.hold) && d.candidates.some(candidate => {
+        const hire = hiresRef.current[candidate.spot];
+        return hire?.hired && hire.name === candidate.name && sameHold(hire.hold, d.hold);
+      });
+      return stale ? current : d;
+    });
+    // A hire may publish more than one list. Only its receipt settles the order.
     if (d && d.message) {
       answerId.current += 1;
       // A message under an EMPTY list is the "nobody found yet" line (D235): it
       // is flagged so a later list with candidates can take it away.
-      setAnswer({ id: answerId.current, kind: "info", text: d.message, emptyList: d.candidates.length === 0 });
+      const id = answerId.current;
+      setAnswer(current => current?.scope ? current
+        : { id, kind: "info", text: d.message, emptyList: d.candidates.length === 0 });
     } else if (d && d.candidates.length > 0) {
       // D235: a list that arrives with candidates and no message retires the
       // empty-list line; it leaves alone the answer to an order the player
@@ -244,31 +308,33 @@ export default function App() {
     });
   }, [workers]);
 
-  const sendOrder = useCallback<SendOrder>((text, request) => {
+  const sendOrder = useCallback<SendOrder>((text, request, scope) => {
     answerId.current += 1;
     const id = answerId.current;
-    setAnswer({ id, kind: "pending", text });
+    setAnswer({ id, kind: "pending", text, scope });
+    if (scope?.action === "issue") setIssues(current => ({ ...current, [scope.worker.slot]: { worker: scope.worker, accepted: false } }));
+    if (scope?.action === "hire") {
+      const next = { ...hiresRef.current, [scope.spot]: { ...scope, id, hired: false } };
+      hiresRef.current = next;
+      setHires(next);
+    }
     request();
     window.setTimeout(() => {
       setAnswer((cur) =>
         cur && cur.id === id && cur.kind === "pending"
-          ? { id, kind: "info", text: `${text} No answer reached the panel - see the game's corner message.` }
+          ? { ...cur, kind: "info", text: `${text} No answer reached the panel - see the game's corner message.` }
           : cur,
       );
-    }, ANSWER_WAIT_MS);
-  }, []);
-
-  // The card leaves at the click. If no list arrives in time it comes back, with the
-  // same "no answer" line sendOrder prints.
-  const hideCandidate = useCallback((spot: number) => {
-    setHiding((cur) => new Set(cur).add(spot));
-    window.setTimeout(() => {
-      setHiding((cur) => {
-        if (!cur.has(spot)) return cur;
-        const next = new Set(cur);
-        next.delete(spot);
-        return next;
-      });
+      if (scope?.action === "hire" && hiresRef.current[scope.spot]?.id === id && !hiresRef.current[scope.spot].hired) {
+        // Restore the card on timeout, while a matching late receipt can still
+        // update the answer as long as no newer order has taken its place.
+        setHires(current => {
+          if (current[scope.spot]?.id !== id) return current;
+          const next = { ...current };
+          delete next[scope.spot];
+          return next;
+        });
+      }
     }, ANSWER_WAIT_MS);
   }, []);
 
@@ -318,6 +384,20 @@ export default function App() {
 
   const worker = workers?.find((w) => w.slot === selected);
   const chosenHold = worker ? holdOf(worker) : null;
+  const feeQuote = worker ? fee[worker.slot] : undefined;
+  const recruitCount = recruit ? recruitEmployed(workers, recruit) : 0;
+  const hasHireReceipt = recruit && Object.values(hires).some(hire => hire.hired && sameHold(hire.hold, recruit.hold));
+  const employed = hasHireReceipt && recruit?.canHire ? Math.max(recruitCount, recruit.hired) : recruitCount;
+  const recruitCards = recruit && { ...recruit, candidates: recruit.candidates.filter(candidate => {
+    const hire = hires[candidate.spot];
+    return !hire || hire.name !== candidate.name || !sameHold(hire.hold, recruit.hold);
+  }) };
+  const belongsHere = answer?.scope?.action === "hire"
+    ? tab === "recruit" && sameHold(recruit?.hold, answer.scope.hold)
+    : answer?.scope?.action === "issue"
+      ? (tab === "worker" || tab === "contracts") && worker?.slot === answer.scope.worker.slot &&
+        worker.name === answer.scope.worker.name && sameHold(worker.hold, answer.scope.worker.hold)
+      : true;
 
   // Fase 30 (V061): a line about an order belongs to the worker it was given to and
   // to the state it was given in. Picking another worker, or the worker's state
@@ -328,11 +408,11 @@ export default function App() {
     answerAt.current = Date.now();
   }, [answer?.id, answer?.kind]);
   useEffect(() => {
-    setAnswer((cur) => (cur && cur.kind !== "pending" ? null : cur));
+    setAnswer((cur) => (cur && !cur.scope && cur.kind !== "pending" ? null : cur));
   }, [selected]);
   const workerState = worker?.state;
   useEffect(() => {
-    setAnswer((cur) => (cur && cur.kind !== "pending" && Date.now() - answerAt.current > 1500 ? null : cur));
+    setAnswer((cur) => (cur && !cur.scope && cur.kind !== "pending" && Date.now() - answerAt.current > 1500 ? null : cur));
   }, [workerState]);
 
   return (
@@ -381,12 +461,17 @@ export default function App() {
             <div className="hw-main-head">
             <div className="hw-page-head">
               <h1>{TAB_LABELS[tab]}</h1>
+              {tab === "recruit" && recruit && (
+                <p className="hw-recruit-cap">
+                  <strong>{employed}{recruit.hold ? ` / ${recruit.cap}` : ""}</strong> workers employed
+                </p>
+              )}
               {(tab === "worker" || tab === "contracts") && (
                 <HoldBar workers={workers} hold={chosenHold} selected={selected} legend={tab === "contracts" ? "Assign to" : "Worker"}
                   onHold={pickHold} onWorker={pickWorker} />
               )}
             </div>
-            {answer && (
+            {answer && belongsHere && (
               <div className={`hw-answer is-${answer.kind}`} role="status" aria-live="polite">
                 <span className="hw-answer-mark" aria-hidden="true" />
                 <span className="hw-answer-text">{answer.kind === "pending" ? `${answer.text} Waiting for the answer...` : answer.text}</span>
@@ -410,7 +495,8 @@ export default function App() {
                 worker={worker}
                 history={history}
                 gear={worker ? gear[worker.slot] : undefined}
-                dismissFee={worker ? fee[worker.slot] : undefined}
+                dismissFee={worker && feeQuote?.name === worker.name && sameHold(feeQuote.hold, worker.hold)
+                  ? feeQuote.amount : undefined}
                 house={worker ? houses[worker.slot] : undefined}
                 sendOrder={sendOrder}
                 onNewContract={() => setTab("contracts")}
@@ -420,9 +506,14 @@ export default function App() {
               <ContractsView
                 key={`${contractsVisit}:${worker?.slot}:${worker?.profession}:${worker?.tier}:${worker?.canIssue}:${worker ? houses[worker.slot]?.current : ""}`}
                 config={config} worker={worker} sources={sourcesByHold[(worker?.hold || "Whiterun").toLowerCase()] ?? null} miningQuotes={quotesByHold[(worker?.hold || "Whiterun").toLowerCase()] ?? null} sendOrder={sendOrder} followers={followers}
+                openTask={worker && openTasks[worker.slot]?.name === worker.name ? openTasks[worker.slot].taskId : ""}
+                onOpenTask={(taskId) => {
+                  if (worker) setOpenTasks((current) => ({ ...current, [worker.slot]: { name: worker.name, taskId } }));
+                }}
+                issuing={!!worker && issues[worker.slot]?.worker.name === worker.name && sameHold(issues[worker.slot]?.worker.hold, worker.hold)}
               />
             )}
-            {config && tab === "recruit" && recruit && <RecruitView recruit={withoutHiding(recruit, hiding)} followers={followers} house={houses[-1]} onHire={hideCandidate} employed={recruitEmployed(workers, recruit)} sendOrder={sendOrder} />}
+            {config && tab === "recruit" && recruitCards && <RecruitView recruit={recruitCards} followers={followers} house={houses[-1]} employed={employed} sendOrder={sendOrder} />}
             </div>
           </main>
         </div>

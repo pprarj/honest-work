@@ -145,7 +145,7 @@ export function backLine(w: HwWorkerRow): string {
 // which it is instead of contradicting the number.
 export function creditLine(completed: number, w: HwWorkerRow): string {
   if (completed > 0) {
-    return `${completed} contract(s) of experience came with ${w.name}'s rank. None settled with you yet.`;
+    return `No settled contracts in this history. ${w.name}'s rank progress can include earlier experience.`;
   }
   return "No contract settled yet.";
 }
@@ -227,12 +227,18 @@ export function isRetired(w: HwWorkerRow | undefined): boolean {
 }
 
 export function stateLine(w: HwWorkerRow): string {
-  // F40 etapa 14 (D444): every state shows the time left to the promised time,
-  // travel included ("Traveling out, ~3 h left"; past it, "finishing"). Only a
-  // contract from before the due time (its old -5/-6 codes) prints the state alone.
-  if (w.hoursLeft === ESTIMATE_EXCEEDED || w.hoursLeft === ESTIMATE_UNAVAILABLE) return w.state;
-  const left = hoursLeftText(w.hoursLeft);
-  return left ? `${w.state}, ${left}` : w.state;
+  if (isAwaitingPickup(w.state)) {
+    if (w.hoursLeft === PICKUP_READY) return `${w.state} - batch ready`;
+    if (w.hoursLeft === PICKUP_FAR) return `${w.state} - too far to collect`;
+    if (w.hoursLeft === PICKUP_EMPTY) return `${w.state} - empty batch`;
+    return w.state;
+  }
+  if (stateTone(w.state) !== "away") return w.state;
+  if (w.hoursLeft === FINISHING) {
+    return w.state === "Finishing work" ? w.state : `${w.state}, finishing`;
+  }
+  const left = w.hoursLeft > 0 ? hoursLeftText(w.hoursLeft) : "";
+  return `${w.state}, ${left || "deadline unavailable"}`;
 }
 
 // Fase 30: the tab the panel opens on when the player opens it with the hotkey.
@@ -246,7 +252,8 @@ export function initialTabFor(rows: HwWorkerRow[] | null): StartTab {
   // -1 is "no number" (no contract); -2..-4 are the pickup codes of a finished
   // contract, which the Worker tab is where the player collects. -5/-6 keep
   // active Firewood selected even without a valid countdown; -7 (finishing) too.
-  const running = rows.find((w) => w.hoursLeft !== -1 && (w.hoursLeft >= 0 || w.hoursLeft <= PICKUP_READY));
+  const running = rows.find((w) => stateTone(w.state ?? "") === "away" ||
+    w.hoursLeft >= 0 || w.hoursLeft <= PICKUP_READY);
   if (running) return { tab: "worker", slot: running.slot };
   const free = rows.find((w) => w.canIssue) ?? rows[0];
   return { tab: "contracts", slot: free.slot };
@@ -399,7 +406,7 @@ export function hoursFor(task: HwTaskInfo, tier: HwTierInfo | undefined): number
 // Firewood gets its route estimate from Papyrus; other work uses the task clock.
 export function durationText(task: HwTaskInfo, tier: HwTierInfo | undefined, quote?: Pick<HwOutcome, "number"> & Partial<Pick<HwOutcome, "arg">>): string {
   if (task.id.toLowerCase() === "herb_common") {
-    return `${hoursText(hoursFor(task, tier))} work`;
+    return `${hoursFor(task, tier)} game h work`;
   }
   if (task.id.toLowerCase() === "labor_firewood") {
     // The versioned fields are the only source: a reply without them has no
@@ -409,7 +416,7 @@ export function durationText(task: HwTaskInfo, tier: HwTierInfo | undefined, quo
     const { total, split } = firewoodQuoteText({ arg: quote.arg });
     return split ? `${total} ${split}` : total;
   }
-  return hoursText(hoursFor(task, tier));
+  return `${hoursFor(task, tier)} game h`;
 }
 
 export function batchRangeFor(task: HwTaskInfo, tier: HwTierInfo | undefined): [number, number] {
@@ -867,8 +874,9 @@ export function guardBlockText(
 ): string {
   if ((profession ?? "").toLowerCase() === "cook") return "A cook works at home - no bodyguard goes with a meal.";
   if (taskId && NO_ESCORT_TASKS.some((t) => sameId(taskId, t))) return "Firewood is cut in town, at the nearest chopping block - no bodyguard needed.";
-  if (!followers || followers.needsPo3) return "";
+  if (!followers) return "";
   const free = followers.followers.filter((f) => sameId(f.refused, "GUARD") && !f.place.startsWith("Escorting"));
+  if (free.length === 0 && followers.needsPo3) return "Follower recruitment requires Papyrus Extender. No bodyguard is free.";
   if (free.length === 0) return "No bodyguard is free. Assign a follower from the Recruit tab, or wait for one to return.";
   return "";
 }
@@ -983,7 +991,6 @@ export function sourceTag(
   if (locked) return { label: "Locked", tone: "none" };
   if (!row) return loaded ? { label: "Unknown", tone: "unknown" } : null;
   const reason = reasonId(row);
-  if (row.veins > 0|| (row.veins === -2 && row.units > 0)) return { label: "Available", tone: "open" };
   if (reason === "OCCUPIED") return { label: "Held", tone: "held" };
   if (reason === "UNCONFIRMED") return { label: "Unchecked", tone: "unknown" };
   if (reason === "COLD_UNRESOLVED") return { label: "Out of sight", tone: "unknown" };
@@ -994,6 +1001,7 @@ export function sourceTag(
   // F40 etapa 19 (D474): a task with no source in the hold is not shown (offeredInHold); a NONE
   // that still reaches a shown task is a source that cannot take work now.
   if (reason === "NONE") return { label: "Unavailable", tone: "none" };
+  if (!reason && (row.veins > 0 || (row.veins === -2 && row.units > 0))) return { label: "Available", tone: "open" };
   return loaded || reason !== "" ? { label: "Unknown", tone: "unknown" } : null;
 }
 
@@ -1057,13 +1065,14 @@ export function wordOutcome(o: HwOutcome, name: string): WordedOutcome {
         if (argUp === "CONTRACT") return say("Firewood is cut in town, at the nearest chopping block - no bodyguard needed.");
         return say(argUp === "COOK" ? "A cook works at home - no bodyguard goes with a meal." : "No bodyguard is free. Assign a follower from the Recruit tab, or wait for one to return.");
       case "NO_DESTINATION":
+        if (argUp === "QUOTE_CHANGED") return say("The quoted route changed. No gold charged. Waiting for a fresh quote.");
         return say(arg ? `The route could not be prepared (${arg}). No gold charged. Reopen Contracts for a fresh quote.` : "The way to the source could not be found.");
       case "NO_VALUE":
         return say("Nothing this work produces has a value in this game.");
       case "INGREDIENTS":
         return say("The ingredients for this work are not available in this game.");
       case "GOLD":
-        return say(`Not enough gold: the contract costs ${gold(o.number)}, you carry ${gold(Number(arg) || 0)}.`);
+        return say(`Not enough gold: the contract costs ${gold(o.number)} gold, you carry ${gold(Number(arg) || 0)} gold.`);
     }
   }
   if (action === "route" && code === "FAILED") {
@@ -1072,6 +1081,8 @@ export function wordOutcome(o: HwOutcome, name: string): WordedOutcome {
   if (action === "collect") {
     switch (code) {
       case "COLLECTED":
+        // Every vein was mined out by the player: no batch, the price back (D495).
+        if (argUp === "REFUND") return say(`The vein was already mined out - ${o.number} gold returned.`, true);
         return say(
           argUp === "HOUSECARL"
             ? `${o.number} unit(s) delivered to your housecarl.`
@@ -1109,6 +1120,8 @@ export function wordOutcome(o: HwOutcome, name: string): WordedOutcome {
   if (action === "hire") {
     // D184: the panel was not opened by the Hiring Agent.
     if (code === "NOT_RECRUITER") return say("Talk to the Hiring Agent to hire.");
+    if (code === "HIRED") return say(`${arg || who} hired for ${gold(o.number)} gold.`, true);
+    if (code === "REFUSED") return say(arg);
   }
   if (action === "dismiss") {
     if (code === "DISMISSED") return say(`${arg || who} has been dismissed.`, true);

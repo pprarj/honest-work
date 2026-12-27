@@ -50,6 +50,11 @@ namespace
 			// only logs, and the config stays in the TOML.
 			HonestWork::UI::SettingsPage::Register();
 		}
+		// Which build is running, once per game: a tester reads this line first.
+		if (a_msg->type == SKSE::MessagingInterface::kNewGame ||
+			a_msg->type == SKSE::MessagingInterface::kPostLoadGame) {
+			spdlog::info("Honest Work build {} - game loaded", HonestWork::Version::kBuild);
+		}
 		if (a_msg->type == SKSE::MessagingInterface::kPostLoadGame) {
 			HonestWork::Core::ChopPermit::OnPostLoad();
 		}

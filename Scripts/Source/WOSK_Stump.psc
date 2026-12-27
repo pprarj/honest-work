@@ -53,10 +53,40 @@ Float Function Param(string asKey, Float afDefault) global
     return v
 EndFunction
 
-; The house a home marker belongs to ("breezehome", "tundra_homestead"), "" for any other home.
+; A marker this mod places inside the Bannered Mare: the home of a worker hired
+; there and of a follower from Whiterun with no house of the player. The same
+; markers as candidate_pools/00_whiterun.json with place "The Bannered Mare".
+Bool Function IsMareMarker(ObjectReference akHome) global
+    if !akHome
+        return false
+    endIf
+    Int[] ids = new Int[8]
+    ids[0] = 0x810
+    ids[1] = 0x811
+    ids[2] = 0x814
+    ids[3] = 0x815
+    ids[4] = 0x816
+    ids[5] = 0x842
+    ids[6] = 0x843
+    ids[7] = 0x844
+    Int i = 0
+    while i < ids.Length
+        if akHome == Game.GetFormFromFile(ids[i], "HonestWork.esp") as ObjectReference
+            return true
+        endIf
+        i += 1
+    endWhile
+    return false
+EndFunction
+
+; The house a home marker belongs to ("breezehome", "tundra_homestead",
+; "windpeak_inn", "bannered_mare"), "" for any other home.
 string Function HouseOfHome(ObjectReference akHome) global
     if !akHome
         return ""
+    endIf
+    if IsMareMarker(akHome)
+        return "bannered_mare"
     endIf
     if akHome == WOSK_ControllerScript.RegionalMarker("The Pale", 1)
         return "windpeak_inn"
@@ -78,6 +108,25 @@ EndFunction
 ; Valid house/block coordinates are still required; an unresolved reference does
 ; not discard those coordinates. No estimate is an arrival or completion timer.
 Float Function LegHours(Float afDist) global
+    return _EstimateLegHours(afDist)
+EndFunction
+
+; D498: a leg of the routes of The Pale walked by the jog of the travel package of
+; ours (0x867): 140 units a second in a straight line, measured on the road, plus
+; 30 real seconds of departure and arrival, at the player's TimeScale. An
+; estimate; nothing closes a leg she is still walking in a loaded area.
+Float Function LongLegHours(Float afDist) global
+    Float ts = 20.0
+    GlobalVariable tsVar = Game.GetFormFromFile(0x0000003A, "Skyrim.esm") as GlobalVariable
+    if tsVar && tsVar.GetValue() >= 1.0
+        ts = tsVar.GetValue()
+    endIf
+    Float hours = (afDist / 140.0 + 30.0) * ts / 3600.0
+    Debug.Trace("WOSK_Stump: PALE-LEG distanceUnits=" + afDist + " speedUnitsPerRealSecond=140 accessRealSeconds=30 timeScale=" + ts + " gameHours=" + hours)
+    return hours
+EndFunction
+
+Float Function _EstimateLegHours(Float afDist) global
     Float speed = Param("walkunitspersecond", 150.0)
     if speed < 10.0
         speed = 10.0
@@ -468,6 +517,10 @@ Function Use(Actor akWorker, ObjectReference akBlock) global
     ; F40: keep travel until the native grant is pinned. An unloaded target
     ; or a pending/refused request must not release the worker to his home AI.
     ActorUtil.RemovePackageOverride(akWorker, Game.GetFormFromFile(0x000235E2, "Skyrim.esm") as Package)
+    Package routeWalk = Game.GetFormFromFile(0x00000867, "HonestWork.esp") as Package
+    if routeWalk
+        ActorUtil.RemovePackageOverride(akWorker, routeWalk)
+    endIf
     StorageUtil.SetFormValue(akWorker, "WOSK_CutLinked", akBlock)
     WOSK_Native.SetLinkedRef(akWorker, akBlock, Game.GetFormFromFile(0x0005D5E7, "Skyrim.esm") as Keyword)
     ActorUtil.RemovePackageOverride(akWorker, pack)

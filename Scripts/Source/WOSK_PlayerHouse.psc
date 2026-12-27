@@ -384,6 +384,10 @@ Bool Function StartCooking(Actor akWorker) global
     Keyword linkKeyword = Game.GetFormFromFile(0x0005D5E7, "Skyrim.esm") as Keyword
     WOSK_Native.SetLinkedRef(akWorker, pot, linkKeyword)
     ActorUtil.RemovePackageOverride(akWorker, Game.GetFormFromFile(0x000235E2, "Skyrim.esm") as Package)
+    Package routeWalk = Game.GetFormFromFile(0x00000867, "HonestWork.esp") as Package
+    if routeWalk
+        ActorUtil.RemovePackageOverride(akWorker, routeWalk)
+    endIf
     ActorUtil.RemovePackageOverride(akWorker, Game.GetFormFromFile(0x000DD837, "Skyrim.esm") as Package)
     ActorUtil.RemovePackageOverride(akWorker, cookPackage)
     LeaveHome(akWorker)

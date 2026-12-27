@@ -17,6 +17,7 @@ const PHOTOS: Record<string, string> = {
   labor_stone: "quarry-stone", pale_goat: "hunt-small",
   hunt_wolf: "hunt-small", hunt_big: "hunt-small",
   labor_sawlog: "firewood", labor_building_materials: "quarry-stone",
+  fish_river: "fishing", fish_cold: "fishing", pale_salmon: "fishing",
 };
 
 export function contractPhoto(id: string): string | undefined {

@@ -9,11 +9,10 @@ Scriptname TIF__01000822 Extends TopicInfo Hidden
 
 ;BEGIN FRAGMENT Fragment_0
 Function Fragment_0(ObjectReference akSpeakerRef)
-	Actor akSpeaker = akSpeakerRef as Actor
 	;BEGIN CODE
-	; Fase 11 B: dismiss - fires this worker directly (by dialogue, any state).
-	; Fase 26: the topic's quest has no script - the controller is found by FormID.
-	WOSK_PanelBridgeScript.GetController().FireWorkerByActor(akSpeaker)
+	if akSpeakerRef
+		akSpeakerRef.SendModEvent("WOSK_DialogueAction", "dismiss")
+	endIf
 	;END CODE
 EndFunction
 ;END FRAGMENT

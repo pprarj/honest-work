@@ -17,7 +17,12 @@ WOSK_ControllerScript Property MainQuest Auto
 ; Wired via VMAD Object property at plugin generation time - target is
 ; WOSK_Controller itself (self-reference), not CK.
 
+Actor _dialogueSpeaker
+string _dialogueAction
+
 Event OnPlayerLoadGame()
+    _dialogueSpeaker = None
+    _dialogueAction = ""
     MainQuest.OnPlayerLoadGameHandler()
     RegisterEvents()
     StartTracker()
@@ -70,6 +75,8 @@ Function RegisterEvents()
     RegisterForModEvent("WOSK_PanelClosed", "OnModEvent")
     ; F40 etapa 14 (D444): the end of a wait or sleep reads the contract legs again.
     RegisterForMenu("Sleep/Wait Menu")
+    RegisterForMenu("Dialogue Menu")
+    RegisterForModEvent("WOSK_DialogueAction", "OnDialogueAction")
 EndFunction
 
 Event OnMenuClose(string asMenuName)
@@ -78,8 +85,49 @@ Event OnMenuClose(string asMenuName)
         if c
             c.CatchUpContracts("wait")
         endIf
+    elseIf asMenuName == "Dialogue Menu"
+        DispatchDialogueAction()
     endIf
 EndEvent
+
+; The end fragments post their action and return. Keep the speaker for the
+; terminal response until Goodbye has let the engine close the menu. The
+; callback may arrive after OnMenuClose, so also try when the request arrives.
+Event OnDialogueAction(string asEventName, string asAction, float afUnused, Form akSender)
+    Actor speaker = akSender as Actor
+    if !speaker || _dialogueSpeaker
+        return
+    endIf
+    _dialogueAction = asAction
+    _dialogueSpeaker = speaker
+    DispatchDialogueAction()
+EndEvent
+
+Function DispatchDialogueAction()
+    if UI.IsMenuOpen("Dialogue Menu") || !_dialogueSpeaker
+        return
+    endIf
+    Actor speaker = _dialogueSpeaker
+    string dialogueAction = _dialogueAction
+    ; Consume the request before opening a menu or calling a worker action.
+    _dialogueSpeaker = None
+    _dialogueAction = ""
+    if !MainQuest
+        return
+    endIf
+    Debug.Trace("WOSK_Dialogue: dispatch " + dialogueAction + " after menu close, speaker=" + speaker)
+    if dialogueAction == "recruit"
+        MainQuest.OpenRecruitPanel()
+    elseIf dialogueAction == "contract"
+        MainQuest.OpenWorkerPanel(speaker)
+    elseIf dialogueAction == "collect"
+        MainQuest.CollectWorkerByActor(speaker)
+    elseIf dialogueAction == "dismiss"
+        MainQuest.FireWorkerByActor(speaker)
+    elseIf dialogueAction == "gear"
+        MainQuest.GiveGearByActor(speaker)
+    endIf
+EndFunction
 
 Event OnModEvent(string asEventName, string asStrArg, float afNumArg, Form akSender)
     Int aliasIndex = afNumArg as Int

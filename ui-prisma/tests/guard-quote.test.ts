@@ -56,7 +56,7 @@ test("GQ04 firewood never presents a legacy total as work; other tasks keep thei
   assert.equal(durationText(wood, undefined, { number: 72 }), "quote pending");
   assert.equal(durationText(wood, undefined, { number: 93 }), "quote pending");
   assert.equal(durationText(wood, undefined, { number: 0 }), "quote pending");
-  assert.equal(durationText(task({ hours: 6 }), undefined, { number: 93 }), "6 h");
+  assert.equal(durationText(task({ hours: 6 }), undefined, { number: 93 }), "6 game h");
 });
 
 test("GQ05 a reopening accepts its own response and rejects a late response from the previous opening", () => {

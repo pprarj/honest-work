@@ -76,9 +76,9 @@ test("Belrand and Jenassa keep different tasks, images and states from the state
   const panel = render([belrand, jenassa]);
   assert.deepEqual(panel.cards.map(heading), ["Firewood", "Common flowers"]);
   assert.deepEqual(panel.cards.map(image), [["./images/firewood.jpg"], ["./images/herb-common.jpg"]]);
-  assert.deepEqual(panel.cards.map(state), ["Preparing to cut", "Returning"]);
+  assert.deepEqual(panel.cards.map(state), ["Preparing to cut, deadline unavailable", "Returning, deadline unavailable"]);
   const figures = nodes(panel.tree, n => hasClass(n, "hw-figure-value"));
-  assert.deepEqual(figures.map(text), ["230", "500", "3"]);
+  assert.deepEqual(figures.map(text), ["230", "500 gold", "3"]);
   const roster = nodes(panel.tree, n => hasClass(n, "hw-overview-workers"))[0];
   assert.equal(nodes(roster, n => n.type === "li").length, 2);
   assert.match(text(panel.tree), /Belrand sent out: Firewood/);
@@ -133,14 +133,14 @@ test("all existing away states remain active from setting out through returning"
   for (const label of ["Setting out", "Traveling out", "At work", "Preparing to cut", "Finishing work", "Returning", "Cooking at Breezehome"]) {
     const card = render([{ ...belrand, state: label }]).cards[0];
     assert.ok(card, label);
-    assert.equal(state(card), label);
+    assert.equal(state(card), `${label}, deadline unavailable`);
   }
 });
 
 test("updating then completing one contract leaves the other card and slot intact", () => {
   const initial = render([belrand, jenassa]);
   const updated = render([{ ...belrand, state: "Returning" }, jenassa]);
-  assert.equal(state(updated.cards[0]), "Returning");
+  assert.equal(state(updated.cards[0]), "Returning, deadline unavailable");
   const identity = card => ({ key: card.key, text: text(card), image: image(card), state: state(card) });
   assert.deepEqual(identity(updated.cards[1]), identity(initial.cards[1]));
   nodes(updated.cards[1], n => n.type === "button")[0].props.onClick();
@@ -151,7 +151,7 @@ test("updating then completing one contract leaves the other card and slot intac
   assert.equal(completed.cards[0].key, 0);
   assert.equal(heading(completed.cards[0]), "Common flowers");
   assert.deepEqual(image(completed.cards[0]), ["./images/herb-common.jpg"]);
-  assert.equal(state(completed.cards[0]), "Returning");
+  assert.equal(state(completed.cards[0]), "Returning, deadline unavailable");
   nodes(completed.cards[0], n => n.type === "button")[0].props.onClick();
   assert.deepEqual(completed.opened, [0]);
 });

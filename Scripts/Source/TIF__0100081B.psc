@@ -9,10 +9,10 @@ Scriptname TIF__0100081B Extends TopicInfo Hidden
 
 ;BEGIN FRAGMENT Fragment_0
 Function Fragment_0(ObjectReference akSpeakerRef)
-	Actor akSpeaker = akSpeakerRef as Actor
 	;BEGIN CODE
-	; D104 etapa 4: the Hiring Agent's answer opens the Recruit tab.
-	(GetOwningQuest() as WOSK_ControllerScript).OpenRecruitPanel()
+	if akSpeakerRef
+		akSpeakerRef.SendModEvent("WOSK_DialogueAction", "recruit")
+	endIf
 	;END CODE
 EndFunction
 ;END FRAGMENT

@@ -29,7 +29,8 @@ test("GRD05 With bodyguard is off, with the reason, for a cook and when no guard
   assert.ok(guardBlockText(none, "miner").includes("No bodyguard is free"));
   assert.ok(guardBlockText(free, "Cook").includes("cook"));
   assert.equal(guardBlockText(null, "miner"), "");
-  assert.equal(guardBlockText({ followers: [], needsPo3: true }, "miner"), "");
+  assert.match(guardBlockText({ followers: [], needsPo3: true }, "miner"), /Papyrus Extender/);
+  assert.equal(guardBlockText({ ...free, needsPo3: true }, "miner"), "");
 });
 
 test("GRD06 firewood takes no escort, by task and not by profession (Fase 35 etapa 10)", () => {

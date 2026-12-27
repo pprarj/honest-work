@@ -9,12 +9,10 @@ Scriptname TIF__0100081E Extends TopicInfo Hidden
 
 ;BEGIN FRAGMENT Fragment_0
 Function Fragment_0(ObjectReference akSpeakerRef)
-	Actor akSpeaker = akSpeakerRef as Actor
 	;BEGIN CODE
-	; Fase 10 A: the worker's own answer opens the contract panel for that worker.
-	; Fase 26: the topic's quest is WOSK_WorkerPool, which has no script - the
-	; controller is found by its FormID (GetOwningQuest() was None here).
-	WOSK_PanelBridgeScript.GetController().OpenWorkerPanel(akSpeaker)
+	if akSpeakerRef
+		akSpeakerRef.SendModEvent("WOSK_DialogueAction", "contract")
+	endIf
 	;END CODE
 EndFunction
 ;END FRAGMENT

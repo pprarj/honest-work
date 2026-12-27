@@ -529,12 +529,14 @@ namespace
 
 int RunChopPermitTests();
 int RunPanelHostTests();
+int RunCameraHoldTests();
 int RunInitPayloadTests();
 
 int main()
 {
     g_failed += RunChopPermitTests();
     g_failed += RunPanelHostTests();
+    g_failed += RunCameraHoldTests();
     g_failed += RunInitPayloadTests();
 	TestModifierRule();
 	TestTextEntry();

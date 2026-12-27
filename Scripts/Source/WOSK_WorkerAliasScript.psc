@@ -151,6 +151,14 @@ Bool Function IssueQuotedFirewood(string asToken, Bool abConfirmOccupied = false
     return _IssueContract("labor_firewood", "", abConfirmOccupied, false, asToken)
 EndFunction
 
+Bool Function IssueQuotedPaleRoute(string asTaskId, string asToken, Bool abGuard = false)
+    if asToken == ""
+        _Outcome("issue", "NO_DESTINATION", "quote_changed")
+        return false
+    endIf
+    return _IssueContract(asTaskId, "", false, abGuard, asToken)
+EndFunction
+
 Bool Function _IssueContract(string asTaskId, string asSourceId = "", Bool abConfirmOccupied = false, Bool abGuard = false, string asQuoteToken = "")
     ; All issue paths (API, occupied gamble and escort) converge here. Existing
     ; contracts finish from saved data; this policy never enters completion.
@@ -253,11 +261,20 @@ Bool Function _IssueContract(string asTaskId, string asSourceId = "", Bool abCon
     ; usable refuses the contract and tells the player why.
     string sourceId = ""
     Bool occupiedGamble = false
+    Bool paleRoute = workerHold == "The Pale" && (asTaskId == "fish_cold" || asTaskId == "fish_river" || asTaskId == "corundum")
+    ObjectReference paleHome = None
+    if paleRoute
+        paleHome = _HomeTarget(worker)
+    endIf
     if asSourceId == ""
-        sourceId = WOSK_DepletionScript.PickSource(SourceHold(), resourceType, Utility.RandomFloat(0.0, 1.0))
+        if paleRoute
+            sourceId = _NearestPaleSource(resourceType, paleHome)
+        else
+            sourceId = WOSK_DepletionScript.PickSource(SourceHold(), resourceType, Utility.RandomFloat(0.0, 1.0))
+        endIf
         if sourceId == ""
             string reason = WOSK_DepletionScript.RefusalReason(SourceHold(), resourceType)
-            if reason == "OCCUPIED" && abConfirmOccupied
+            if reason == "OCCUPIED" && abConfirmOccupied && !paleRoute
                 sourceId = WOSK_DepletionScript.PickOccupiedSource(SourceHold(), resourceType, Utility.RandomFloat(0.0, 1.0))
                 if sourceId != ""
                     occupiedGamble = true
@@ -267,6 +284,10 @@ Bool Function _IssueContract(string asTaskId, string asSourceId = "", Bool abCon
             if sourceId == ""
                 Debug.Trace("WOSK_WorkerAlias: IssueContract refused, no usable " + SourceHold() + " source of " + resourceType + \
                              " (reason=" + reason + ", task=" + asTaskId + ")")
+                if paleRoute && reason != "DEPLETED"
+                    _Outcome("issue", "NO_DESTINATION", "pale_route")
+                    return false
+                endIf
                 if reason == "NOT_READY" || reason == "UNREACHABLE"
                     ; A source of The Pale that resolves and is not ready (a dead
                     ; goat): the same refusal as a forced source, one notice of
@@ -327,7 +348,12 @@ Bool Function _IssueContract(string asTaskId, string asSourceId = "", Bool abCon
         return false
     endIf
     ObjectReference destination = _ResolveFormRef(WOSK_Registry.GetHoldSourceString(SourceHold(), sourceId, "destination", "")) as ObjectReference
-    if (!destination || destination.IsDisabled() || destination.IsDeleted() || !_TravelPackage() || !_SandboxPackage() || !_HomeTarget(worker)) && !WOSK_Guards.TaskHasNoEscort(asTaskId)
+    if (!destination || destination.IsDisabled() || destination.IsDeleted() || !_TravelPackage() || !_SandboxPackage() || (!_HomeTarget(worker) && !_NativeHome(worker))) && !WOSK_Guards.TaskHasNoEscort(asTaskId)
+        ; A follower who lives in Whiterun has no home marker on purpose; their own home counts.
+        Debug.Trace("WOSK_WorkerAlias: NO_DESTINATION refused task=" + asTaskId + " source=" + sourceId + \
+                    " destinationMissing=" + (!destination) as Int + " destinationOff=" + (destination && (destination.IsDisabled() || destination.IsDeleted())) as Int + \
+                    " travelPackageMissing=" + (!_TravelPackage()) as Int + " sandboxPackageMissing=" + (!_SandboxPackage()) as Int + \
+                    " homeMissing=" + (!_HomeTarget(worker) && !_NativeHome(worker)) as Int)
         _Outcome("issue", "NO_DESTINATION")
         return false
     endIf
@@ -337,17 +363,38 @@ Bool Function _IssueContract(string asTaskId, string asSourceId = "", Bool abCon
         ; guard here for review: !destination || !destination.GetParentCell()
         ; || destination.GetParentCell().IsInterior() || !_HomeTarget(worker).
         Bool exteriorReady = WOSK_Pale.ExteriorDestinationReady(destination)
-        ObjectReference routeHome = _HomeTarget(worker)
+        ObjectReference routeHome = _RouteHome(worker)
         if !exteriorReady || !routeHome
             _Outcome("issue", "NO_DESTINATION", "exterior_route")
             return false
         endIf
     endIf
+    Float paleLeg = 0.0
+    Float paleWork = 0.0
+    Float palePromise = 0.0
+    if paleRoute
+        Float paleDistance = _PaleRouteDistance(paleHome, destination)
+        if paleDistance < 0.0
+            _Outcome("issue", "NO_DESTINATION", "pale_route")
+            return false
+        endIf
+        paleLeg = WOSK_Stump.LongLegHours(paleDistance)
+        paleWork = _PaleWorkHours(profession, taskIndex, tier)
+        palePromise = _PalePromiseHours(paleLeg, paleWork)
+        if asQuoteToken != "" && (asQuoteToken != _paleQuoteToken || worker != _paleQuoteWorker || paleHome != _paleQuoteHome || destination != _paleQuoteDestination || (asTaskId != _paleQuoteTask || sourceId != _paleQuoteSource || paleLeg != _paleQuoteLeg || paleWork != _paleQuoteWork))
+            _Outcome("issue", "NO_DESTINATION", "quote_changed")
+            return false
+        endIf
+        Debug.Trace("WOSK-TIME route=pale task=" + asTaskId + " source=" + sourceId + " home=" + paleHome + " destination=" + destination + " distanceXY=" + paleDistance + " out=" + paleLeg + " work=" + paleWork + " back=" + paleLeg + " promise=" + palePromise)
+    elseIf asQuoteToken != "" && asTaskId != "labor_firewood"
+        _Outcome("issue", "NO_DESTINATION", "quote_changed")
+        return false
+    endIf
     Bool atStump = false
     Float stumpDist = 0.0
     Float[] stumpEstimate = new Float[5]
     if WOSK_Guards.TaskHasNoEscort(asTaskId)
-        if !WOSK_Stump.ChopPackage() || !_TravelPackage() || !_HomeTarget(worker)
+        if !WOSK_Stump.ChopPackage() || !_TravelPackage() || !_RouteHome(worker)
             _Outcome("issue", "NO_DESTINATION", "CHOP_PACKAGE")
             return false
         endIf
@@ -355,7 +402,7 @@ Bool Function _IssueContract(string asTaskId, string asSourceId = "", Bool abCon
         Int choice = stumpEstimate[0] as Int
         string problem = WOSK_Stump.BlockProblem(choice)
         if asQuoteToken != ""
-            if asQuoteToken != _firewoodQuoteToken || _firewoodQuoteHome != _HomeTarget(worker) || !_firewoodQuoteParts
+            if asQuoteToken != _firewoodQuoteToken || _firewoodQuoteHome != _RouteHome(worker) || !_firewoodQuoteParts
                 problem = "quote_changed"
             elseIf _firewoodQuoteParts.Length != stumpEstimate.Length
                 problem = "quote_changed"
@@ -465,10 +512,10 @@ Bool Function _IssueContract(string asTaskId, string asSourceId = "", Bool abCon
         _Outcome("issue", "GOLD", "" + player.GetItemCount(goldForm), totalGold)
         return false
     endIf
-    ObjectReference stumpHome = _HomeTarget(worker)
+    ObjectReference stumpHome = _RouteHome(worker)
     ObjectReference routeProxy = None
     if atStump && !destination
-        destination = WOSK_Stump.TravelProxy(_HomeTarget(worker), stumpEstimate[0] as Int)
+        destination = WOSK_Stump.TravelProxy(_RouteHome(worker), stumpEstimate[0] as Int)
         if !destination
             Debug.Trace("WOSK_WorkerAlias: STUMP-REFUSED reason=no_route_proxy goldUnchanged=1 stateUnchanged=1")
             Debug.Notification("Honest Work: the firewood route has no exterior waypoint. No gold charged.")
@@ -476,7 +523,7 @@ Bool Function _IssueContract(string asTaskId, string asSourceId = "", Bool abCon
             return false
         endIf
         routeProxy = destination
-        if StorageUtil.GetStringValue(worker, "WOSK_Lifecycle", LIFECYCLE_AVAILABLE) != LIFECYCLE_AVAILABLE || _HomeTarget(worker) != stumpHome || (asQuoteToken != "" && asQuoteToken != _firewoodQuoteToken)
+        if StorageUtil.GetStringValue(worker, "WOSK_Lifecycle", LIFECYCLE_AVAILABLE) != LIFECYCLE_AVAILABLE || _RouteHome(worker) != stumpHome || (asQuoteToken != "" && asQuoteToken != _firewoodQuoteToken)
             routeProxy.Delete()
             _Outcome("issue", "NO_DESTINATION", "worker_or_home_changed")
             return false
@@ -521,17 +568,11 @@ Bool Function _IssueContract(string asTaskId, string asSourceId = "", Bool abCon
         ; B6: the fee is its own line, apart from the cost of the contract.
         WOSK_LedgerScript.RecordGuardFee(worker, guard, asTaskId, guardFee)
     endIf
-    if occupiedGamble
-        _Outcome("issue", "ISSUED", "OCCUPIED", totalGold)
-    elseIf profession == "cook"
-        _Outcome("issue", "ISSUED", "COOK", totalGold)
-    elseIf guard
-        _Outcome("issue", "ISSUED", "GUARD", totalGold)
+    if paleRoute
+        StorageUtil.SetFormValue(worker, "WOSK_ContractHome", paleHome)
     else
-        _Outcome("issue", "ISSUED", "", totalGold)
+        StorageUtil.SetFormValue(worker, "WOSK_ContractHome", _HomeTarget(worker))
     endIf
-
-    StorageUtil.SetFormValue(worker, "WOSK_ContractHome", _HomeTarget(worker))
     StorageUtil.SetIntValue(worker, "WOSK_ContractNativeHome", _NativeHome(worker) as Int)
     StorageUtil.SetIntValue(worker, "WOSK_ContractHomeFrozen", 1)
     StorageUtil.SetStringValue(worker, "WOSK_ContractHold", WOSK_ControllerScript.WorkerHold(worker))
@@ -541,6 +582,7 @@ Bool Function _IssueContract(string asTaskId, string asSourceId = "", Bool abCon
     StorageUtil.SetIntValue(worker, "WOSK_ContractStump", atStump as Int)
     StorageUtil.SetStringValue(worker, "WOSK_ContractResourceType", resourceType)
     StorageUtil.SetIntValue(worker, "WOSK_ContractVeins", reservedVeins)
+    _ForgetVeinWork(worker)
     StorageUtil.SetFloatValue(worker, "WOSK_ContractGear", gearMultiplier)
     WOSK_DepletionScript.Reserve(SourceHold(), sourceId, resourceType, reservedVeins)
     StorageUtil.SetStringValue(worker, "WOSK_Lifecycle", LIFECYCLE_WORKING)
@@ -635,8 +677,8 @@ Bool Function _IssueContract(string asTaskId, string asSourceId = "", Bool abCon
         StorageUtil.UnsetIntValue(worker, "WOSK_FailureArrivalClaim")
         StorageUtil.UnsetStringValue(worker, "WOSK_StumpResolveStatus")
         StorageUtil.UnsetIntValue(worker, "WOSK_StumpLateLogged")
-        StorageUtil.SetFormValue(worker, "WOSK_StumpContractHome", _HomeTarget(worker))
-        WOSK_WorkerState.RouteBegin(worker, worker, destination, _HomeTarget(worker), stumpEstimate[3], stumpEstimate[2], stumpEstimate[5])
+        StorageUtil.SetFormValue(worker, "WOSK_StumpContractHome", _RouteHome(worker))
+        WOSK_WorkerState.RouteBegin(worker, worker, destination, _RouteHome(worker), stumpEstimate[3], stumpEstimate[2], stumpEstimate[5])
         Debug.Trace("WOSK_WorkerAlias: STUMP-APPLIED build=F37E3 quote=" + asQuoteToken + " chosen=" + StorageUtil.GetStringValue(worker, "WOSK_StumpIdentity", "") + " unit=game_hours dist2D=" + stumpDist + " legOut=" + stumpEstimate[2] + " work=" + stumpEstimate[3] + " legBack=" + stumpEstimate[5] + " total=" + finalHours + " displayMinutes=" + Math.Ceiling(finalHours * 60.0))
     else
         StorageUtil.UnsetIntValue(worker, "WOSK_StumpRouteVersion")
@@ -662,15 +704,26 @@ Bool Function _IssueContract(string asTaskId, string asSourceId = "", Bool abCon
         StorageUtil.UnsetStringValue(worker, "WOSK_StumpFailure")
         StorageUtil.UnsetIntValue(worker, "WOSK_StumpFailureReturn")
         StorageUtil.UnsetIntValue(worker, "WOSK_FailureArrivalClaim")
-        StorageUtil.SetFormValue(worker, "WOSK_StumpContractHome", _HomeTarget(worker))
+        StorageUtil.SetFormValue(worker, "WOSK_StumpContractHome", _RouteHome(worker))
         ; F40 etapa 14 (D444): the promise includes the way out and back. Each leg
         ; gets the estimated budget, so its clock closes inside the promise
         ; instead of the internal no-budget bound (NO_BUDGET_LEG_HOURS).
-        Float[] legs = ExteriorLegEstimate(destination, _HomeTarget(worker))
-        WOSK_WorkerState.RouteBegin(worker, worker, destination, _HomeTarget(worker), finalHours, legs[0], legs[1])
+        Float[] legs = ExteriorLegEstimate(destination, _RouteHome(worker))
+        WOSK_WorkerState.RouteBegin(worker, worker, destination, _RouteHome(worker), finalHours, legs[0], legs[1])
         promiseHours = legs[0] + finalHours + legs[1]
         Debug.Trace("WOSK-ROUTE pilot=herb_common phase=TRAVELING_TO destination=" + destination + " workHours=" + finalHours + " out=" + legs[0] + " back=" + legs[1] + " promise=" + promiseHours)
         ; F40 etapa 14 (D447): the door she leaves by, for the hold at the door.
+        StorageUtil.UnsetFormValue(worker, "WOSK_IssueExitDoor")
+        if worker.GetParentCell() && worker.GetParentCell().IsInterior()
+            StorageUtil.SetFormValue(worker, "WOSK_IssueExitDoor", _FindExitDoor(worker))
+        endIf
+    endIf
+    if paleRoute
+        StorageUtil.SetIntValue(worker, "WOSK_ExteriorRoute", 1)
+        StorageUtil.SetFormValue(worker, "WOSK_StumpContractHome", paleHome)
+        WOSK_WorkerState.RouteBegin(worker, worker, destination, paleHome, paleWork, paleLeg, paleLeg)
+        promiseHours = palePromise
+        finalHours = paleLeg + paleWork + paleLeg
         StorageUtil.UnsetFormValue(worker, "WOSK_IssueExitDoor")
         if worker.GetParentCell() && worker.GetParentCell().IsInterior()
             StorageUtil.SetFormValue(worker, "WOSK_IssueExitDoor", _FindExitDoor(worker))
@@ -708,7 +761,7 @@ Bool Function _IssueContract(string asTaskId, string asSourceId = "", Bool abCon
             _TraceFirewoodExit(worker, "target-before-package")
             ; D223: the home sandbox off first - same priority as the travel package.
             WOSK_PlayerHouse.LeaveHome(worker)
-            ActorUtil.AddPackageOverride(worker, _TravelPackage(), 30, 0)
+            _PutTravelOn(worker, 30)
         else
             _TraceFirewoodExit(worker, "no-approach-package-skipped")
         endIf
@@ -740,17 +793,41 @@ Bool Function _IssueContract(string asTaskId, string asSourceId = "", Bool abCon
     ; F40 etapa 14 (D444): the due time the panel counts down to and the
     ; conclusion is measured against (WOSK-DUE).
     StorageUtil.SetFloatValue(worker, "WOSK_ContractDueHours", Utility.GetCurrentGameTime() * 24.0 + promiseHours)
-    Debug.Trace("WOSK-DUE issued worker=" + worker + " task=" + asTaskId + " promise=" + promiseHours + " due=" + StorageUtil.GetFloatValue(worker, "WOSK_ContractDueHours", -1.0))
+    ; D498: on the routes of The Pale the player is shown the estimate; the
+    ; allowance of the promise only measures lateness.
+    if paleRoute
+        StorageUtil.SetFloatValue(worker, "WOSK_ContractShownHours", Utility.GetCurrentGameTime() * 24.0 + finalHours)
+    else
+        StorageUtil.UnsetFloatValue(worker, "WOSK_ContractShownHours")
+    endIf
+    Debug.Trace("WOSK-DUE issued worker=" + worker + " task=" + asTaskId + " shown=" + StorageUtil.GetFloatValue(worker, "WOSK_ContractShownHours", -1.0) + " promise=" + promiseHours + " due=" + StorageUtil.GetFloatValue(worker, "WOSK_ContractDueHours", -1.0))
     ; F40 etapa 14 (D449): this hold's sources go first in the next push.
     StorageUtil.SetStringValue(None, "WOSK_SourceFocusHold", workerHold)
-    if atStump || exteriorRoute
+    if atStump || exteriorRoute || paleRoute
         UnregisterForUpdateGameTime()
     else
         _ArmContractTimer(worker, CONTRACT_TRAVELING_TO)
     endIf
     ; Fase 26: the contract state above is written without _AdvanceTo, so nothing
     ; pushed the panel and the row kept saying 'Awaiting work' after the order.
-    WOSK_PanelBridgeScript.PushPanelState()
+    WOSK_ControllerScript panelController = WOSK_PanelBridgeScript.GetController()
+    if panelController
+        panelController.RefreshWorkerList()
+    endIf
+    if occupiedGamble
+        _Outcome("issue", "ISSUED", "OCCUPIED", totalGold)
+    elseIf profession == "cook"
+        _Outcome("issue", "ISSUED", "COOK", totalGold)
+    elseIf guard
+        _Outcome("issue", "ISSUED", "GUARD", totalGold)
+    else
+        _Outcome("issue", "ISSUED", "", totalGold)
+    endIf
+    ; The source scan can take longer than the panel waits for the receipt.
+    if panelController
+        panelController.RefreshSourceList()
+        panelController.RefreshHistory()
+    endIf
     return true
 EndFunction
 
@@ -776,7 +853,7 @@ Float[] Function FirewoodEstimate()
     if multiplier <= 0.0 || multiplier > 1.0
         multiplier = 1.0
     endIf
-    return WOSK_Stump.EstimateRoute(worker, _HomeTarget(worker), workHours * multiplier)
+    return WOSK_Stump.EstimateRoute(worker, _RouteHome(worker), workHours * multiplier)
 EndFunction
 
 string _firewoodQuoteToken = ""
@@ -803,7 +880,7 @@ Function PushFirewoodQuote(Int aiSlot, string asToken = "")
         endIf
     endIf
     _firewoodQuoteToken = asToken
-    _firewoodQuoteHome = _HomeTarget(worker)
+    _firewoodQuoteHome = _RouteHome(worker)
     _firewoodQuoteParts = estimate
     string chosen = ""
     if estimate[0] >= 0.0
@@ -873,9 +950,9 @@ Function _StumpFailureReturnTick(Actor akWorker)
         StorageUtil.SetIntValue(akWorker, "WOSK_StumpFailureReturn", nextState)
         if canReturn
             _SetTravelTarget(akWorker, homeRef)
-            ActorUtil.AddPackageOverride(akWorker, travelPackage, 40, 0)
+            _PutTravelOn(akWorker, 40)
         else
-            ActorUtil.RemovePackageOverride(akWorker, travelPackage)
+            _TakeTravelOff(akWorker)
             _SetTravelTarget(akWorker, None)
         endIf
         ; StopUse only clears a link still owned by the cutting attempt.
@@ -926,8 +1003,14 @@ Function _FinishStumpFailure(Actor akWorker)
         return
     endIf
     string reason = StorageUtil.GetStringValue(akWorker, "WOSK_StumpFailure", "")
-    ActorUtil.AddPackageOverride(akWorker, WOSK_PlayerHouse.HomeSandbox(), 30, 0)
-    ActorUtil.RemovePackageOverride(akWorker, _TravelPackage())
+    ; A follower who lives in Whiterun is not held at the route's return point.
+    Bool ownHome = _NativeHome(akWorker)
+    if ownHome
+        ActorUtil.RemovePackageOverride(akWorker, WOSK_PlayerHouse.HomeSandbox())
+    else
+        ActorUtil.AddPackageOverride(akWorker, WOSK_PlayerHouse.HomeSandbox(), 30, 0)
+    endIf
+    _TakeTravelOff(akWorker)
     _SetTravelTarget(akWorker, None)
     _AdvanceTo(akWorker, CONTRACT_IDLE, false)
     if GetActorRef() != akWorker
@@ -944,6 +1027,9 @@ Function _FinishStumpFailure(Actor akWorker)
     endIf
     ; Keep the worker busy until latent guard cleanup has finished.
     StorageUtil.SetStringValue(akWorker, "WOSK_Lifecycle", LIFECYCLE_AVAILABLE)
+    if ownHome
+        _PlaceAtNativeHome(akWorker)
+    endIf
     akWorker.EvaluatePackage()
     Debug.Trace("WOSK_WorkerAlias: STUMP-FAILURE-ARRIVED build=F37E12 worker=" + akWorker + " reason=" + reason + " contract=IDLE lifecycle=AVAILABLE pickup=0 wait=" + WOSK_PlayerHouse.HomeSandbox() + " package=" + akWorker.GetCurrentPackage() + " " + _WhereString(akWorker))
     Debug.Notification("Honest Work: " + akWorker.GetDisplayName() + " returned without a batch (" + reason + "). Ready for a new order.")
@@ -1139,6 +1225,7 @@ Event OnUpdate()
     if !worker
         return
     endIf
+    WOSK_PaleWork.Sweep(worker)
     if StorageUtil.GetIntValue(worker, "WOSK_ExteriorRoute", 0) == 1
         _ExteriorRouteTick(worker)
         return
@@ -1179,6 +1266,12 @@ Event OnUpdate()
         WOSK_Outfits.Guard(worker, "OnUpdate")
         _DepartureProbe(worker)
         _ArrivalProbe(worker)
+        if StorageUtil.GetStringValue(worker, "WOSK_Contract", CONTRACT_IDLE) == CONTRACT_WORKING && _PaleMiner(worker)
+            if _ContractElapsedHours(worker) < _WorkEndHours(worker)
+                _PaleMineWorkTick(worker)
+                RegisterForSingleUpdate(5.0)
+            endIf
+        endIf
         return
     endIf
     ; Fase 33 etapa 2 (D264): the cook's guard pass (his _GuardLater runs only while no
@@ -1280,7 +1373,7 @@ Function _ArrivedHome(Actor akWorker, Int aiProbe)
     UnregisterForUpdateGameTime()
     ; D439: the home hold goes on before the travel package comes off.
     _HoldOnArrival(akWorker)
-    ActorUtil.RemovePackageOverride(akWorker, _TravelPackage())
+    _TakeTravelOff(akWorker)
     WOSK_PlayerHouse.StopCooking(akWorker)
     _ResolveContractCompletion(akWorker)
 EndFunction
@@ -1599,6 +1692,10 @@ Function _ExitStep(Actor akWorker, Float afSecs)
             return
         endIf
         ObjectReference doorRef = _FindExitDoor(akWorker)
+        if !doorRef
+            ; D499: the door found when the contract was issued.
+            doorRef = StorageUtil.GetFormValue(akWorker, "WOSK_IssueExitDoor", None) as ObjectReference
+        endIf
         StorageUtil.SetIntValue(akWorker, "WOSK_ExitStep", 2)
         if doorRef
             StorageUtil.SetFormValue(akWorker, "WOSK_ExitDoor", doorRef)
@@ -1621,6 +1718,17 @@ Function _ExitStep(Actor akWorker, Float afSecs)
     ObjectReference outside = None
     if exitDoor
         outside = PO3_SKSEFunctions.GetDoorDestination(exitDoor)
+    endIf
+    if !outside
+        ; D499: before the destination, the door found when the contract was
+        ; issued - she is put outside it and waits there for the player.
+        ObjectReference issueDoor = StorageUtil.GetFormValue(akWorker, "WOSK_IssueExitDoor", None) as ObjectReference
+        if issueDoor && issueDoor != exitDoor
+            outside = PO3_SKSEFunctions.GetDoorDestination(issueDoor)
+            if outside
+                exitDoor = issueDoor
+            endIf
+        endIf
     endIf
     string why = "time up (seen=" + seen as Int + ")"
     if atDoor
@@ -1660,7 +1768,7 @@ Function _RestoreExitTarget(Actor akWorker)
         _SetTravelTarget(akWorker, dest)
         if firewoodExit
             WOSK_PlayerHouse.LeaveHome(akWorker)
-            ActorUtil.AddPackageOverride(akWorker, _TravelPackage(), 30, 0)
+            _PutTravelOn(akWorker, 30)
         endIf
         akWorker.EvaluatePackage()
     endIf
@@ -1747,6 +1855,14 @@ Function _GuardLater(Actor akWorker)
     endIf
     RegisterForSingleUpdate(1.5)
 EndFunction
+
+; D496, D497: the rod and the mining marker do not stay in an unloaded cell.
+Event OnUnload()
+    Actor worker = GetActorRef()
+    if worker
+        WOSK_PaleWork.Reset(worker, "unloaded")
+    endIf
+EndEvent
 
 Event OnObjectEquipped(Form akBaseObject, ObjectReference akReference)
     Actor worker = GetActorRef()
@@ -1866,7 +1982,7 @@ Function _RunHomeLegs(Actor akWorker, string asContract)
                 endIf
                 ; D439: the home hold goes on before the travel package comes off.
                 _HoldOnArrival(akWorker)
-                ActorUtil.RemovePackageOverride(akWorker, _TravelPackage())
+                _TakeTravelOff(akWorker)
                 WOSK_PlayerHouse.StopCooking(akWorker)
                 _ResolveContractCompletion(akWorker)
                 return
@@ -1893,12 +2009,20 @@ Function _EnterWorking(Actor akWorker)
     if _PaleQuarryWait(akWorker)
         return
     endIf
+    if _PaleMiner(akWorker)
+        _ApplyPaleMineWork(akWorker)
+        return
+    endIf
     ObjectReference block = None
     if StorageUtil.GetIntValue(akWorker, "WOSK_ContractStump", 0) == 1
         block = StorageUtil.GetFormValue(akWorker, "WOSK_ContractDestination", None) as ObjectReference
     endIf
+    if !block && _OnPaleRoute(akWorker)
+        _ApplyPaleFishWork(akWorker)
+        return
+    endIf
     if !block
-        ActorUtil.RemovePackageOverride(akWorker, _TravelPackage())
+        _TakeTravelOff(akWorker)
         ActorUtil.AddPackageOverride(akWorker, _SandboxPackage(), 30, 0)
         return
     endIf
@@ -1938,7 +2062,7 @@ Function _StartCutting(Actor akWorker, ObjectReference akBlock)
         _AcquireCutTick(akWorker, akBlock)
     else
         ; Already-issued legacy contracts keep their saved work clock.
-        ActorUtil.RemovePackageOverride(akWorker, _TravelPackage())
+        _TakeTravelOff(akWorker)
         WOSK_Stump.Use(akWorker, akBlock)
     endIf
 EndFunction
@@ -1953,7 +2077,7 @@ Function _HoldCutTravel(Actor akWorker, ObjectReference akBlock)
     if travel && (akWorker.GetCurrentPackage() != travel || akWorker.GetLinkedRef(_TravelKeyword()) != akBlock)
         Debug.Trace("WOSK-CUT acquisition=waiting travel=restore worker=" + akWorker + " block=" + akBlock + " packageBefore=" + akWorker.GetCurrentPackage() + " pickup=0")
         _SetTravelTarget(akWorker, akBlock)
-        ActorUtil.AddPackageOverride(akWorker, travel, 30, 0)
+        _PutTravelOn(akWorker, 30)
         akWorker.EvaluatePackage()
     endIf
 EndFunction
@@ -1985,7 +2109,7 @@ Function _StumpHomeTick(Actor akWorker)
         StorageUtil.UnsetIntValue(akWorker, "WOSK_StumpHomeWalk")
         ; D439: the home hold goes on before the travel package comes off.
         _HoldOnArrival(akWorker)
-        ActorUtil.RemovePackageOverride(akWorker, _TravelPackage())
+        _TakeTravelOff(akWorker)
         Debug.Trace("WOSK_WorkerAlias: STUMP-FIM " + akWorker + " out of sight (" + WOSK_Guards.SeenText(akWorker) + "), " + late + " h after the estimate - closed, moved home")
         _ResolveContractCompletion(akWorker)
         return
@@ -2030,11 +2154,23 @@ Function _EnterTravelingBack(Actor akWorker)
         WOSK_PlayerHouse.ProbeCooking(akWorker, "leg returning")
         return
     endIf
+    WOSK_PaleWork.Stop(akWorker, "work over")
+    ; D495: the veins are emptied here, where he worked, before the way back.
+    _CloseVeinWork(akWorker)
     WOSK_Stump.StopUse(akWorker)
-    if _NativeHome(akWorker) && StorageUtil.GetIntValue(akWorker, "WOSK_ExteriorRoute", 0) != 1
+    Bool mineWork = _PaleMiner(akWorker)
+    if mineWork
+        _TakeTravelOff(akWorker)
+    endIf
+    ; A firewood route has its own return point (WOSK_StumpContractHome) and only
+    ; closes on arrival there, so it takes the travel path below.
+    if _NativeHome(akWorker) && StorageUtil.GetIntValue(akWorker, "WOSK_ExteriorRoute", 0) != 1 && (StorageUtil.GetIntValue(akWorker, "WOSK_StumpRouteVersion", 0) < 2 || !StorageUtil.GetFormValue(akWorker, "WOSK_StumpContractHome", None))
         ; Fase 34 etapa 2 (D299): a follower of Whiterun goes home by the package he gets
         ; back when ours are cleared (V077 F34E1.5); there is no ref to travel to.
         ActorUtil.RemovePackageOverride(akWorker, _SandboxPackage())
+        if mineWork
+            _SetTravelTarget(akWorker, None)
+        endIf
         _AdvanceTo(akWorker, CONTRACT_TRAVELING_BACK)
         akWorker.EvaluatePackage()
         return
@@ -2052,7 +2188,10 @@ Function _EnterTravelingBack(Actor akWorker)
         WOSK_WorkerState.RouteMark(akWorker, "TRAVELING_BACK")
     endIf
     _AdvanceTo(akWorker, CONTRACT_TRAVELING_BACK)
-    ActorUtil.AddPackageOverride(akWorker, _TravelPackage(), 30, 0)
+    _PutTravelOn(akWorker, 30)
+    if mineWork
+        akWorker.EvaluatePackage()
+    endIf
     StorageUtil.SetIntValue(akWorker, "WOSK_ArriveProbeN", 0)
     if StorageUtil.GetIntValue(akWorker, "WOSK_StumpRouteVersion", 0) >= 2 || StorageUtil.GetIntValue(akWorker, "WOSK_ExteriorRoute", 0) == 1
         StorageUtil.UnsetFormValue(akWorker, "WOSK_ReturnObservedCell")
@@ -2108,7 +2247,9 @@ Float[] Function ExteriorLegEstimate(ObjectReference akDestination, ObjectRefere
     Float dist = -1.0
     string basis = "default"
     Float[] anchor = WOSK_Stump.AnchorCoordinates(akHome)
-    if anchor[2] == 1.0 && akDestination
+    ; The Bannered Mare anchor serves the firewood route only; the other routes
+    ; from the inn keep the estimate they had.
+    if anchor[2] == 1.0 && akDestination && WOSK_Stump.HouseOfHome(akHome) != "bannered_mare"
         Float dx = anchor[0] - akDestination.GetPositionX()
         Float dy = anchor[1] - akDestination.GetPositionY()
         dist = Math.sqrt(dx * dx + dy * dy)
@@ -2328,8 +2469,8 @@ Int Function _StallReroute(Actor akWorker, ObjectReference akTarget, string asWh
         Package before = akWorker.GetCurrentPackage()
         _SetTravelTarget(akWorker, akTarget)
         ActorUtil.RemovePackageOverride(akWorker, _SandboxPackage())
-        ActorUtil.RemovePackageOverride(akWorker, _TravelPackage())
-        ActorUtil.AddPackageOverride(akWorker, _TravelPackage(), 30, 0)
+        _TakeTravelOff(akWorker)
+        _PutTravelOn(akWorker, 30)
         akWorker.EvaluatePackage()
         Debug.Trace("WOSK-REROUTE step=1 what=" + asWhat + " stillSeconds=" + still + " target=" + akTarget + " dist=" + _DistText(akWorker, akTarget) + " packageBefore=" + before + " packageAfter=" + akWorker.GetCurrentPackage() + " pickup=0 " + _WhereString(akWorker))
         return 1
@@ -2364,6 +2505,15 @@ EndFunction
 ; purpose: no contract running, a contract issued before the start stamp
 ; existed, and a task whose length could not be resolved. The tab prints nothing
 ; for all three, and inventing a 0.0 there would read as "arriving now".
+; The hour the player is shown the contract ends at: the estimate where one was
+; stored (D498), else the promise. A contract issued before keeps its own.
+Float Function _ShownDueHours(Actor akWorker)
+    if StorageUtil.HasFloatValue(akWorker, "WOSK_ContractShownHours")
+        return StorageUtil.GetFloatValue(akWorker, "WOSK_ContractShownHours", 0.0)
+    endIf
+    return StorageUtil.GetFloatValue(akWorker, "WOSK_ContractDueHours", -1.0)
+EndFunction
+
 Float Function ContractHoursLeft()
     Actor worker = GetActorRef()
     if !worker
@@ -2376,7 +2526,7 @@ Float Function ContractHoursLeft()
     ; F40 etapa 14 (D444): counted down to the due time of the promise (travel
     ; included); past it, HOURS_FINISHING, which the page words "finishing".
     if StorageUtil.HasFloatValue(worker, "WOSK_ContractDueHours")
-        Float leftDue = StorageUtil.GetFloatValue(worker, "WOSK_ContractDueHours", 0.0) - Utility.GetCurrentGameTime() * 24.0
+        Float leftDue = _ShownDueHours(worker) - Utility.GetCurrentGameTime() * 24.0
         if leftDue <= 0.0
             return HOURS_FINISHING
         endIf
@@ -2423,6 +2573,9 @@ string Function TrackerLine()
     elseIf hoursLeft == HOURS_FINISHING
         line += ", finishing"
     endIf
+    if _PaleMiner(worker) && (contract == CONTRACT_TRAVELING_TO || contract == CONTRACT_WORKING || contract == CONTRACT_TRAVELING_BACK)
+        _TracePaleMineRoute(worker, contract)
+    endIf
     return line + ", " + _WhereFromPlayer(worker)
 EndFunction
 
@@ -2457,6 +2610,7 @@ Function _ClearContractClock(Actor akWorker)
     StorageUtil.UnsetIntValue(akWorker, "WOSK_ExteriorRoute")
     StorageUtil.UnsetStringValue(akWorker, "WOSK_StumpFailure")
     StorageUtil.UnsetIntValue(akWorker, "WOSK_StumpFailureReturn")
+    WOSK_PaleWork.Reset(akWorker, "contract over")
     WOSK_Stump.StopUse(akWorker)
     _ClearCutRecovery(akWorker)
     _ClearFirewoodExit(akWorker)
@@ -2503,6 +2657,7 @@ Function _ClearContractClock(Actor akWorker)
     StorageUtil.UnsetStringValue(akWorker, "WOSK_LegClosedHow_" + CONTRACT_WORKING)
     StorageUtil.UnsetStringValue(akWorker, "WOSK_LegClosedHow_" + CONTRACT_TRAVELING_BACK)
     StorageUtil.UnsetFloatValue(akWorker, "WOSK_ContractDueHours")
+    StorageUtil.UnsetFloatValue(akWorker, "WOSK_ContractShownHours")
     StorageUtil.UnsetFormValue(akWorker, "WOSK_DoorHoldRef")
     StorageUtil.UnsetFloatValue(akWorker, "WOSK_DoorHoldAt")
     StorageUtil.UnsetFormValue(akWorker, "WOSK_IssueExitDoor")
@@ -2550,6 +2705,7 @@ Function _AdvanceTo(Actor akWorker, string asNewContractState, Bool abPush = tru
     endIf
     StorageUtil.SetStringValue(akWorker, "WOSK_Contract", asNewContractState)
     if asNewContractState != CONTRACT_WORKING
+        WOSK_PaleWork.Stop(akWorker, "contract " + asNewContractState)
         WOSK_Stump.StopUse(akWorker)
     endIf
     ; Fase 26 conserto 1 (D233): the dialogue reads the state as a faction rank.
@@ -2643,6 +2799,9 @@ Function _ResolveContractBody(Actor akWorker)
     Int taskIndex = _FindTaskIndex(profession, taskId)
 
     if outcome == OUTCOME_SUCCESS
+        ; D495: done at the end of the work; here for a contract that got home
+        ; without passing there. The second call does nothing.
+        _CloseVeinWork(akWorker)
         Float batchMin = WOSK_Registry.GetTaskFloat(profession, taskIndex, "batchMin", 0.0)
         Float batchMax = WOSK_Registry.GetTaskFloat(profession, taskIndex, "batchMax", 0.0)
         Float yieldMultiplier = WOSK_Registry.GetTierFloat(profession, tier, "yieldMultiplier", 1.0) * gearMultiplier
@@ -2662,7 +2821,9 @@ Function _ResolveContractBody(Actor akWorker)
         if reserved >= 0
             string slotSource = StorageUtil.GetStringValue(akWorker, "WOSK_ContractSource", "")
             Float unitsPerVein = WOSK_DepletionScript.SourceUnitsPerSlot(SourceHold(), slotSource, profession, taskIndex)
-            qty = WOSK_DepletionScript.CapDeliveredQty(qty, unitsPerVein, reserved)
+            Int fullReserve = StorageUtil.GetIntValue(akWorker, "WOSK_VeinReserved", reserved)
+            qty = WOSK_DepletionScript.CapDeliveredQty(qty, unitsPerVein, fullReserve)
+            qty = _VeinShareQty(qty, StorageUtil.GetFloatValue(akWorker, "WOSK_VeinShare", 1.0))
             veinsUsed = WOSK_DepletionScript.VeinsUsed(qty, unitsPerVein, reserved)
         endIf
         Debug.Trace("WOSK_WorkerAlias: batch rolled - worker=" + akWorker + " task=" + taskId + " tier=" + tier + \
@@ -2670,6 +2831,13 @@ Function _ResolveContractBody(Actor akWorker)
                     " yieldMultiplier=" + yieldMultiplier + " gear=" + gearMultiplier + " rolled=" + rolledQty + " veinsReserved=" + reserved + \
                     " veinsUsed=" + veinsUsed + " qty=" + qty)
         StorageUtil.SetIntValue(akWorker, "WOSK_PendingDeliveryQty", qty)
+        ; The gold of the part the player had mined: due now, paid at the
+        ; collection (_PayVeinRefund). An unpaid one is never overwritten.
+        Int refundDue = StorageUtil.GetIntValue(akWorker, "WOSK_VeinRefund", 0)
+        if refundDue > 0
+            StorageUtil.AdjustIntValue(akWorker, "WOSK_PendingRefund", refundDue)
+        endIf
+        _ForgetVeinWork(akWorker)
         if reserved >= 0
             string sourceId = StorageUtil.GetStringValue(akWorker, "WOSK_ContractSource", "")
             string resourceType = StorageUtil.GetStringValue(akWorker, "WOSK_ContractResourceType", "")
@@ -2683,7 +2851,13 @@ Function _ResolveContractBody(Actor akWorker)
         _MaybeAdvanceTier(akWorker)
         ; Fase 34 etapa 6 (D309, V088): the notice names the place he is at, after he is put there.
         _PlaceAtNativeHome(akWorker)
-        Debug.Notification("Honest Work: " + akWorker.GetDisplayName() + " is back at " + HomePlaceName(akWorker) + " with " + qty + " units.")
+        if refundDue > 0 && qty <= 0
+            Debug.Notification("Honest Work: " + akWorker.GetDisplayName() + " is back at " + HomePlaceName(akWorker) + ". The vein was already mined out: collect your gold.")
+        elseIf refundDue > 0
+            Debug.Notification("Honest Work: " + akWorker.GetDisplayName() + " is back at " + HomePlaceName(akWorker) + " with " + qty + " units. Part of the vein was already mined.")
+        else
+            Debug.Notification("Honest Work: " + akWorker.GetDisplayName() + " is back at " + HomePlaceName(akWorker) + " with " + qty + " units.")
+        endIf
 
     else
         _ReleaseContractVeins(akWorker, "outcome " + outcome)
@@ -2760,6 +2934,71 @@ Function _ResolveContractBody(Actor akWorker)
     endIf
 EndFunction
 
+; D495: once per contract, when the work of a vein contract that came out well is
+; over. Counts what the player had mined, empties the reserved veins and writes
+; the share of the batch that is left and the gold of the rest. An incident does
+; not come through: its reservation goes back whole (_ReleaseContractVeins).
+Function _CloseVeinWork(Actor akWorker)
+    if StorageUtil.HasFloatValue(akWorker, "WOSK_VeinShare") || StorageUtil.GetStringValue(akWorker, "WOSK_IncidentOutcome", OUTCOME_SUCCESS) != OUTCOME_SUCCESS
+        return
+    endIf
+    Int reserved = StorageUtil.GetIntValue(akWorker, "WOSK_ContractVeins", -1)
+    string sourceId = StorageUtil.GetStringValue(akWorker, "WOSK_ContractSource", "")
+    string resourceType = StorageUtil.GetStringValue(akWorker, "WOSK_ContractResourceType", "")
+    if reserved <= 0 || sourceId == "" || resourceType == "" || WOSK_DepletionScript.IsZone(SourceHold(), sourceId)
+        return
+    endIf
+    ; The mark goes first: a second caller during the count below returns.
+    StorageUtil.SetFloatValue(akWorker, "WOSK_VeinShare", 1.0)
+    StorageUtil.SetIntValue(akWorker, "WOSK_VeinReserved", reserved)
+    Float effective = WOSK_DepletionScript.CloseWork(SourceHold(), sourceId, resourceType, reserved)
+    if effective >= reserved as Float
+        return
+    endIf
+    Float share = effective / (reserved as Float)
+    ; WOSK_ContractCost is the contract alone: the bodyguard's fee is not in it.
+    Int refund = Math.Floor(StorageUtil.GetIntValue(akWorker, "WOSK_ContractCost", 0) as Float * (1.0 - share) + 0.5)
+    StorageUtil.SetIntValue(akWorker, "WOSK_ContractVeins", WOSK_DepletionScript.KeptVeins(effective))
+    StorageUtil.SetFloatValue(akWorker, "WOSK_VeinShare", share)
+    StorageUtil.SetIntValue(akWorker, "WOSK_VeinRefund", refund)
+    Debug.Trace("WOSK-VEIN mined by the player: worker=" + akWorker + " source=" + sourceId + " type=" + resourceType + " reserved=" + reserved + " effective=" + effective + " share=" + share + " refund=" + refund)
+EndFunction
+
+; The batch in proportion. Zero only when nothing was left in the veins.
+Int Function _VeinShareQty(Int aiQty, Float afShare)
+    if afShare >= 1.0 || aiQty <= 0
+        return aiQty
+    endIf
+    if afShare <= 0.0
+        return 0
+    endIf
+    Int qty = Math.Floor(aiQty as Float * afShare + 0.001)
+    if qty < 1
+        return 1
+    endIf
+    return qty
+EndFunction
+
+Function _ForgetVeinWork(Actor akWorker)
+    StorageUtil.UnsetFloatValue(akWorker, "WOSK_VeinShare")
+    StorageUtil.UnsetIntValue(akWorker, "WOSK_VeinReserved")
+    StorageUtil.UnsetIntValue(akWorker, "WOSK_VeinRefund")
+EndFunction
+
+; Pays the gold due with the batch, once: the key is taken before the gold moves.
+Int Function _PayVeinRefund(Actor akWorker)
+    Int refund = StorageUtil.PluckIntValue(akWorker, "WOSK_PendingRefund", 0)
+    if refund <= 0
+        return 0
+    endIf
+    Game.GetPlayer().AddItem(Game.GetFormFromFile(0x0000000F, "Skyrim.esm"), refund, true)
+    StorageUtil.AdjustIntValue(None, "WOSK_StatGoldSpent", -refund)
+    StorageUtil.AdjustIntValue(akWorker, "WOSK_GoldSpent", -refund)
+    Debug.Trace("WOSK-VEIN refund paid worker=" + akWorker + " gold=" + refund)
+    Debug.Notification("Honest Work: " + refund + " gold returned for the ore already mined.")
+    return refund
+EndFunction
+
 ; D149 (Fase 12, V029 p.4): housecarl path. Same as PickUp but delivers to
 ; akHousecarl's inventory instead of the player's. Caller must have verified
 ; Thane + housecarl alive; this function only validates the batch is ready
@@ -2819,7 +3058,7 @@ EndFunction
 Float Function PanelHoursLeft()
     Actor worker = GetActorRef()
     if worker && StorageUtil.GetStringValue(worker, "WOSK_Contract", CONTRACT_IDLE) == CONTRACT_AWAITING_PICKUP
-        if StorageUtil.GetIntValue(worker, "WOSK_PendingDeliveryQty", 0) <= 0
+        if StorageUtil.GetIntValue(worker, "WOSK_PendingDeliveryQty", 0) <= 0 && StorageUtil.GetIntValue(worker, "WOSK_PendingRefund", 0) <= 0
             return -4.0
         endIf
         if !_IsNearPlayer(worker)
@@ -2827,30 +3066,20 @@ Float Function PanelHoursLeft()
         endIf
         return -2.0
     endIf
-    ; F40 etapa 14 (D444): a contract issued with a due time counts down to it in
-    ; every state, travel included.
-    if worker && StorageUtil.HasFloatValue(worker, "WOSK_ContractDueHours") && StorageUtil.GetStringValue(worker, "WOSK_Contract", CONTRACT_IDLE) != CONTRACT_IDLE
-        return ContractHoursLeft()
+    if !worker || StorageUtil.GetStringValue(worker, "WOSK_Contract", CONTRACT_IDLE) == CONTRACT_IDLE
+        return -1.0
     endIf
-    if worker && (StorageUtil.GetStringValue(worker, "WOSK_TaskId", "") == "labor_firewood" || StorageUtil.GetIntValue(worker, "WOSK_ExteriorRoute", 0) == 1) && StorageUtil.GetStringValue(worker, "WOSK_Contract", CONTRACT_IDLE) != CONTRACT_IDLE
-        string phase = StorageUtil.GetStringValue(worker, "WOSK_Contract", CONTRACT_IDLE)
-        if StorageUtil.GetIntValue(worker, "WOSK_RouteClockVersion", 0) == 1
-            return WOSK_WorkerState.RouteHoursLeft(worker, phase)
-        endIf
-        ; A prior contract has no trustworthy out/back start. Preserve its saved
-        ; work clock when present, but never migrate or restart it from now.
-        Float workStart = StorageUtil.GetFloatValue(worker, "WOSK_StumpWorkStart", -1.0)
-        Float workBudget = StorageUtil.GetFloatValue(worker, "WOSK_StumpWork", -1.0)
-        if phase == CONTRACT_WORKING && workStart >= 0.0 && workBudget > 0.0
-            Float left = workBudget - (Utility.GetCurrentGameTime() * 24.0 - workStart)
-            if left <= 0.0
-                return -5.0
-            endIf
-            return left
-        endIf
+    ; Only the saved promise describes the time to completion. The legacy
+    ; phase clocks still drive their original contracts but are not deadlines.
+    Float due = _ShownDueHours(worker)
+    if due <= 0.0
         return -6.0
     endIf
-    return ContractHoursLeft()
+    Float left = due - Utility.GetCurrentGameTime() * 24.0
+    if left <= 0.0
+        return HOURS_FINISHING
+    endIf
+    return left
 EndFunction
 
 Bool Function _PickUpTo(ObjectReference akTarget, Bool abRequireNear = false)
@@ -2864,10 +3093,11 @@ Bool Function _PickUpTo(ObjectReference akTarget, Bool abRequireNear = false)
     string contract = StorageUtil.GetStringValue(worker, "WOSK_Contract", CONTRACT_IDLE)
     if contract == CONTRACT_TRAVELING_BACK && _IsAtHome(worker)
         Debug.Trace("WOSK_WorkerAlias: " + worker + " already home while TRAVELING_BACK, contract resolved on pickup " + _WhereString(worker))
+        _RoadLegEnd(worker, "pickup")
         UnregisterForUpdateGameTime()
         ; D439: the home hold goes on before the travel package comes off.
         _HoldOnArrival(worker)
-        ActorUtil.RemovePackageOverride(worker, _TravelPackage())
+        _TakeTravelOff(worker)
         WOSK_PlayerHouse.StopCooking(worker)
         _ResolveContractCompletion(worker)
         if GetActorRef() != worker
@@ -2911,6 +3141,20 @@ EndFunction
 Bool Function _CollectWaiting(Actor worker, ObjectReference akTarget, Bool abRequireNear)
     Int qty = StorageUtil.GetIntValue(worker, "WOSK_PendingDeliveryQty", 0)
     string taskId = StorageUtil.GetStringValue(worker, "WOSK_TaskId", "")
+    if qty <= 0 && StorageUtil.GetIntValue(worker, "WOSK_PendingRefund", 0) > 0
+        ; D495: every vein was mined out before the work: no batch, the gold back.
+        if abRequireNear && !_IsNearPlayer(worker)
+            Debug.Notification("Honest Work: " + worker.GetDisplayName() + " is too far away. Go to them to collect.")
+            _Outcome("collect", "TOO_FAR")
+            return false
+        endIf
+        Int goldBack = _PayVeinRefund(worker)
+        StorageUtil.UnsetIntValue(worker, "WOSK_PendingDeliveryQty")
+        _AdvanceTo(worker, CONTRACT_IDLE)
+        _ReturnHomeIfConfigured(worker)
+        _Outcome("collect", "COLLECTED", "REFUND", goldBack)
+        return true
+    endIf
     if qty <= 0
         ; Fase 28 conserto 1 (D238): a Collect that hands over zero is never silent. A
         ; contract that left no batch (a save from before the injured contract went to
@@ -2960,6 +3204,7 @@ Bool Function _CollectWaiting(Actor worker, ObjectReference akTarget, Bool abReq
     if qty > 0 && taskIndex >= 0
         _DeliverTaskOutputs(dest, _WorkerProfession(worker), taskIndex, qty)
     endIf
+    _PayVeinRefund(worker)
     _AdvanceTo(worker, CONTRACT_IDLE)
     _ReturnHomeIfConfigured(worker)
     if akTarget != Game.GetPlayer()
@@ -3062,6 +3307,7 @@ Function _DepositWaitingClaimed(Actor akWorker)
     if qty > 0 && taskIndex >= 0
         _DeliverTaskOutputs(_DeliveryTargetOr(akWorker, akWorker), profession, taskIndex, qty)
     endIf
+    _PayVeinRefund(akWorker)
     _AdvanceTo(akWorker, CONTRACT_IDLE)
     _ReturnHomeIfConfigured(akWorker)
 EndFunction
@@ -3072,6 +3318,7 @@ EndFunction
 ; never the worker: see the comment on Fire() for why this does not reuse
 ; _DepositToShipmentChestAndFree.
 string Function _HandOverPendingBatch(Actor akWorker)
+    _PayVeinRefund(akWorker)
     Int qty = StorageUtil.PluckIntValue(akWorker, "WOSK_PendingDeliveryQty", 0)
     if qty <= 0
         return ""
@@ -3417,6 +3664,8 @@ Event OnDeath(Actor akKiller)
     WOSK_Outfits.Restore(worker, false)
     StorageUtil.UnsetFormValue(worker, "WOSK_EncounterThreat")
     _ReleaseContractVeins(worker, "death")
+    ; The gold of ore that was never there is the player's, not the corpse's.
+    _PayVeinRefund(worker)
     _ClearContractClock(worker)
     StorageUtil.SetStringValue(worker, "WOSK_IncidentOutcome", OUTCOME_DEATH)
     StorageUtil.SetStringValue(worker, "WOSK_Lifecycle", LIFECYCLE_DEAD)
@@ -3447,6 +3696,8 @@ Event OnCombatStateChanged(Actor akTarget, int aeCombatState)
     endIf
     _TraceCombat(worker, "combat state " + aeCombatState + " (target=" + akTarget + ")")
     if aeCombatState != 0
+        ; The work resumes by itself, on the first update out of combat.
+        WOSK_PaleWork.Stop(worker, "combat")
         return
     endIf
     Utility.Wait(10.0)
@@ -3592,6 +3843,7 @@ EndFunction
 ; not empty. Called when the contract ends without a batch (incident, death,
 ; dismissal); a no-op once the reservation was settled.
 Function _ReleaseContractVeins(Actor akWorker, string asWhy)
+    _ForgetVeinWork(akWorker)
     Int reserved = StorageUtil.GetIntValue(akWorker, "WOSK_ContractVeins", -1)
     if reserved < 0
         return
@@ -4379,9 +4631,9 @@ Form Function _ResolveFormRef(string asFormRef)
     return WOSK_DepletionScript.ResolveFormRef(asFormRef)
 EndFunction
 
-; No PACK is ever generated by this project; behavior is
-; ActorUtil.AddPackageOverride() (PapyrusUtil SE, confirmed real) against
-; real vanilla packages only.
+; Behavior is ActorUtil.AddPackageOverride() (PapyrusUtil SE, confirmed real)
+; over vanilla packages, plus the few of this plugin (the cook, the block, and
+; the walk of the long routes, _PaleTravelPackage below).
 ; D105 etapa 2: both packages go to the actor's LinkCustom02 linked reference -
 ; defaultTravelToLinkCustom02 (Travel template, PLDT near linked ref with that
 ; keyword) and DefaultSandboxLinkCustom02512 (Sandbox template, radius 512),
@@ -4389,6 +4641,55 @@ EndFunction
 ; template whose location is the editor location - the worker never left.
 Package Function _TravelPackage()
     return Game.GetFormFromFile(0x000235E2, "Skyrim.esm") as Package
+EndFunction
+
+; F41 etapa 7: the walk of the long routes of The Pale. The vanilla package above
+; walks, and stops for a greeting, a corpse or anything of the world; on a road of
+; minutes the worker stood on it and came late. This one goes to the same
+; LinkCustom02 reference at a jog and answers only to a fight.
+Package Function _PaleTravelPackage()
+    return Game.GetFormFromFile(0x00000867, "HonestWork.esp") as Package
+EndFunction
+
+; The travel package this worker walks by now: the jog on the routes of
+; _OnPaleRoute, the vanilla one for everybody else and when the jog is missing
+; (a plugin older than the scripts) - he is never left without orders.
+Package Function _RouteTravelPackage(Actor akWorker)
+    if !_OnPaleRoute(akWorker)
+        return _TravelPackage()
+    endIf
+    Package jog = _PaleTravelPackage()
+    if jog
+        return jog
+    endIf
+    Debug.Trace("WOSK-TRAVEL package=000867 missing in HonestWork.esp worker=" + akWorker + " fallback=vanilla", 1)
+    return _TravelPackage()
+EndFunction
+
+; The two ends of the walk. Every point that starts one goes through the first,
+; every point that ends one through the second, so the worker never carries both
+; packages: a contract saved by an older version swaps when its leg is set again.
+; The new one goes on before the other comes off, so there is no moment without.
+Function _PutTravelOn(Actor akWorker, Int aiPriority)
+    Package chosen = _RouteTravelPackage(akWorker)
+    Package vanilla = _TravelPackage()
+    ActorUtil.AddPackageOverride(akWorker, chosen, aiPriority, 0)
+    if chosen != vanilla
+        ActorUtil.RemovePackageOverride(akWorker, vanilla)
+    else
+        Package jog = _PaleTravelPackage()
+        if jog
+            ActorUtil.RemovePackageOverride(akWorker, jog)
+        endIf
+    endIf
+EndFunction
+
+Function _TakeTravelOff(Actor akWorker)
+    ActorUtil.RemovePackageOverride(akWorker, _TravelPackage())
+    Package jog = _PaleTravelPackage()
+    if jog
+        ActorUtil.RemovePackageOverride(akWorker, jog)
+    endIf
 EndFunction
 
 Package Function _SandboxPackage()
@@ -4416,6 +4717,7 @@ Function RestoreTravelTarget()
     if !worker
         return
     endIf
+    WOSK_PaleWork.Reset(worker, "load")
     ; D216: the DLL forgets its watched bandit on every load.
     Actor encounterThreat = StorageUtil.GetFormValue(worker, "WOSK_EncounterThreat", None) as Actor
     if encounterThreat && !encounterThreat.IsDead()
@@ -4469,15 +4771,23 @@ Function RestoreTravelTarget()
         return
     endIf
     if StorageUtil.GetIntValue(worker, "WOSK_ExteriorRoute", 0) == 1
+        ; The real time of the last sample is of another process.
+        _roadLastAt = -1.0
         if contract == CONTRACT_TRAVELING_TO
             _SetTravelTarget(worker, StorageUtil.GetFormValue(worker, "WOSK_RouteDestination", None) as ObjectReference)
-            ActorUtil.AddPackageOverride(worker, _TravelPackage(), 30, 0)
+            _PutTravelOn(worker, 30)
         elseIf contract == CONTRACT_WORKING
-            ActorUtil.RemovePackageOverride(worker, _TravelPackage())
-            ActorUtil.AddPackageOverride(worker, _SandboxPackage(), 30, 0)
+            if _PaleMiner(worker)
+                _ApplyPaleMineWork(worker)
+            elseIf _OnPaleRoute(worker)
+                _ApplyPaleFishWork(worker)
+            else
+                _TakeTravelOff(worker)
+                ActorUtil.AddPackageOverride(worker, _SandboxPackage(), 30, 0)
+            endIf
         elseIf contract == CONTRACT_TRAVELING_BACK
             _SetTravelTarget(worker, StorageUtil.GetFormValue(worker, "WOSK_RouteReturn", None) as ObjectReference)
-            ActorUtil.AddPackageOverride(worker, _TravelPackage(), 30, 0)
+            _PutTravelOn(worker, 30)
         endIf
         UnregisterForUpdateGameTime()
         _ExteriorRouteTick(worker)
@@ -4512,10 +4822,10 @@ Function RestoreTravelTarget()
             if approach
                 _SetTravelTarget(worker, approach)
                 WOSK_PlayerHouse.LeaveHome(worker)
-                ActorUtil.AddPackageOverride(worker, _TravelPackage(), 30, 0)
+                _PutTravelOn(worker, 30)
                 worker.EvaluatePackage()
             else
-                ActorUtil.RemovePackageOverride(worker, _TravelPackage())
+                _TakeTravelOff(worker)
                 _SetTravelTarget(worker, None)
                 _TraceFirewoodExit(worker, "no-approach-package-skipped")
             endIf
@@ -4525,6 +4835,10 @@ Function RestoreTravelTarget()
         elseIf contract == CONTRACT_TRAVELING_BACK
             _TraceFirewoodReturn(worker, "resume")
         endIf
+    endIf
+    if contract == CONTRACT_WORKING && _PaleMiner(worker)
+        _ApplyPaleMineWork(worker)
+        return
     endIf
     ObjectReference expected = None
     if contract == CONTRACT_TRAVELING_TO || contract == CONTRACT_WORKING
@@ -4623,6 +4937,17 @@ ObjectReference Function _HomeTarget(Actor akWorker)
         return regional
     endIf
     return _LegacyHomeTarget(akWorker)
+EndFunction
+
+; Where a firewood or exterior route starts and ends. A follower who lives in
+; Whiterun has no home marker (_HomeTarget is None on purpose), so the route uses
+; the Bannered Mare marker; the end of the leg still puts them in their own home.
+ObjectReference Function _RouteHome(Actor akWorker)
+    ObjectReference home = _HomeTarget(akWorker)
+    if !home && _NativeHome(akWorker)
+        home = Game.GetFormFromFile(0x00000810, "HonestWork.esp") as ObjectReference
+    endIf
+    return home
 EndFunction
 
 ; D105 etapa 2 (test 2026-09-15): where the worker is, for the log - so a tester
@@ -5009,7 +5334,7 @@ Function _TickRouteWork(Actor akWorker)
         WOSK_Stump.StopUse(akWorker)
         ActorUtil.RemovePackageOverride(akWorker, _SandboxPackage())
         _SetTravelTarget(akWorker, StorageUtil.GetFormValue(akWorker, "WOSK_StumpContractHome", None) as ObjectReference)
-        ActorUtil.AddPackageOverride(akWorker, _TravelPackage(), 30, 0)
+        _PutTravelOn(akWorker, 30)
         akWorker.EvaluatePackage()
         WOSK_PanelBridgeScript.PushPanelState()
     endIf
@@ -5352,8 +5677,22 @@ Bool Function _LegByClock(Actor akWorker, string asPhase, ObjectReference akTarg
     ; F40 etapa 18 (D466): past its budget, a leg that makes no progress closes now -
     ; seen or not, in a live area or not. Before, a worker standing still in view
     ; waited TARGET_SIGHT_GRACE_HOURS (read: 1.35 h at a shelter door, rodada 3).
-    Bool stuck = !pastGrace && _LegStuck(akWorker, asPhase)
-    if pastGrace
+    Bool stuck = false
+    if _OnPaleRoute(akWorker) && akWorker.Is3DLoaded()
+        ; D498: the estimate of these routes has no slack in it. With her 3D there
+        ; the clock never takes her off the road while she walks; only standing
+        ; still closes the leg.
+        stuck = _LegStuck(akWorker, asPhase)
+        if !stuck
+            _TraceSeenWait(akWorker, asPhase, over, "loaded")
+            return false
+        endIf
+    else
+        stuck = !pastGrace && _LegStuck(akWorker, asPhase)
+    endIf
+    if stuck
+        sight = "stuck"
+    elseif pastGrace
         sight = "los"
         if _InPlayerLOS(akWorker)
             ; Seen holds the leg only while he walks (_LegStalled).
@@ -5363,8 +5702,6 @@ Bool Function _LegByClock(Actor akWorker, string asPhase, ObjectReference akTarg
                 return false
             endIf
         endIf
-    elseIf stuck
-        sight = "stuck"
     elseIf _AreaLive(akWorker, akTarget)
         return false
     elseIf seenOnLeg
@@ -5794,7 +6131,7 @@ Function _NextCutDestination(Actor akWorker)
     StorageUtil.UnsetFloatValue(akWorker, "WOSK_LegClosedBudget")
     StorageUtil.UnsetIntValue(akWorker, "WOSK_LegLateArrival")
     WOSK_Stump.StopUse(akWorker)
-    ActorUtil.RemovePackageOverride(akWorker, _TravelPackage())
+    _TakeTravelOff(akWorker)
     _ClearCutWindow(akWorker)
     StorageUtil.SetIntValue(akWorker, "WOSK_StumpChoicePlusOne", next + 1)
     StorageUtil.SetIntValue(akWorker, "WOSK_StumpFormID", JsonUtil.IntListGet(WOSK_Stump.DataFile(), "stumpformid", next))
@@ -5808,7 +6145,7 @@ Function _NextCutDestination(Actor akWorker)
     WOSK_WorkerState.RouteMark(akWorker, "TRAVELING_TO")
     _SetTravelTarget(akWorker, destination)
     _AdvanceTo(akWorker, CONTRACT_TRAVELING_TO)
-    ActorUtil.AddPackageOverride(akWorker, _TravelPackage(), 30, 0)
+    _PutTravelOn(akWorker, 30)
     akWorker.EvaluatePackage()
     Debug.Trace("WOSK-CUT switch chosen=" + StorageUtil.GetStringValue(akWorker, "WOSK_StumpIdentity", "") + " destination=" + destination + " tried=" + StorageUtil.IntListCount(akWorker, "WOSK_CutTried") + " out=" + legs[0] + " back=" + legs[1] + " work=" + StorageUtil.GetFloatValue(akWorker, "WOSK_RouteWork", -1.0))
     WOSK_PanelBridgeScript.PushPanelState()
@@ -5817,7 +6154,7 @@ EndFunction
 
 ; Superseded by bounded acquisition recovery, F37E11.
 ; Function _StartCutting(Actor akWorker, ObjectReference akBlock)
-;     ActorUtil.RemovePackageOverride(akWorker, _TravelPackage())
+;     _TakeTravelOff(akWorker)
 ;     WOSK_Stump.Use(akWorker, akBlock)
 ; EndFunction
 
@@ -5848,7 +6185,7 @@ EndFunction
 ;         WOSK_Stump.StopUse(akWorker)
 ;         ActorUtil.RemovePackageOverride(akWorker, _SandboxPackage())
 ;         _SetTravelTarget(akWorker, StorageUtil.GetFormValue(akWorker, "WOSK_StumpContractHome", None) as ObjectReference)
-;         ActorUtil.AddPackageOverride(akWorker, _TravelPackage(), 30, 0)
+;         _PutTravelOn(akWorker, 30)
 ;         akWorker.EvaluatePackage()
 ;         WOSK_PanelBridgeScript.PushPanelState()
 ;     endIf
@@ -5859,12 +6196,12 @@ EndFunction
 ; ; cancellation path; passing an estimated deadline never creates a deliverable lot.
 ; Function _StumpRouteFailed(Actor akWorker, string asReason)
 ;     WOSK_Stump.StopUse(akWorker)
-;     ActorUtil.RemovePackageOverride(akWorker, _TravelPackage())
+;     _TakeTravelOff(akWorker)
 ;     _SetTravelTarget(akWorker, None)
 ;     _ClearCutRecovery(akWorker)
 ;     akWorker.EvaluatePackage()
 ;     if StorageUtil.GetIntValue(akWorker, "WOSK_ExitWalk", 0) == 1
-;         ActorUtil.RemovePackageOverride(akWorker, _TravelPackage())
+;         _TakeTravelOff(akWorker)
 ;         _ClearFirewoodExit(akWorker)
 ;         _SetTravelTarget(akWorker, None)
 ;     endIf
@@ -5880,6 +6217,390 @@ EndFunction
 
 ; Share the observed travel phases. Pale flowers additionally require physical
 ; activation and inventory deltas; older simulated zones keep their behavior.
+; Only newly issued contracts on the distance clock take this work path.
+Bool Function _OnPaleRoute(Actor akWorker)
+    if StorageUtil.GetIntValue(akWorker, "WOSK_ExteriorRoute", 0) != 1 || StorageUtil.GetStringValue(akWorker, "WOSK_ContractHold", "") != "The Pale"
+        return false
+    endIf
+    string taskId = StorageUtil.GetStringValue(akWorker, "WOSK_TaskId", "")
+    return taskId == "fish_river" || taskId == "fish_cold" || taskId == "corundum"
+EndFunction
+
+; The fisher keeps the travel package to the marker, which holds her there; a
+; sandbox let her wander off it. The rod comes on the ticks (WOSK_PaleWork).
+Function _ApplyPaleFishWork(Actor akWorker)
+    ObjectReference spot = StorageUtil.GetFormValue(akWorker, "WOSK_RouteDestination", None) as ObjectReference
+    ActorUtil.RemovePackageOverride(akWorker, _SandboxPackage())
+    _SetTravelTarget(akWorker, spot)
+    _PutTravelOn(akWorker, 30)
+    akWorker.EvaluatePackage()
+    Debug.Trace("WOSK-PALE-WORK task=" + StorageUtil.GetStringValue(akWorker, "WOSK_TaskId", "") + " target=" + spot + " current=" + akWorker.GetCurrentPackage())
+EndFunction
+
+; Who swings a pickaxe in The Pale: the miner, and the laborer sent to the stone
+; and clay markers of the estate.
+Bool Function _PaleMiner(Actor akWorker)
+    if SourceHold() != "The Pale"
+        return false
+    endIf
+    if _WorkerProfession(akWorker) == "miner"
+        return true
+    endIf
+    string resource = StorageUtil.GetStringValue(akWorker, "WOSK_ContractResourceType", "")
+    return resource == "pale_stone" || resource == "pale_clay"
+EndFunction
+
+ObjectReference Function _PaleMineSpot(Actor akWorker)
+    if StorageUtil.GetIntValue(akWorker, "WOSK_ExteriorRoute", 0) == 1
+        return StorageUtil.GetFormValue(akWorker, "WOSK_RouteDestination", None) as ObjectReference
+    endIf
+    return StorageUtil.GetFormValue(akWorker, "WOSK_ContractDestination", None) as ObjectReference
+EndFunction
+
+; Keep walking toward the saved work site when the clock opens WORKING
+; before the worker is there. Sandbox AI can activate scripted ore furniture.
+Function _ApplyPaleMineWork(Actor akWorker)
+    if StorageUtil.GetStringValue(akWorker, "WOSK_Contract", CONTRACT_IDLE) != CONTRACT_WORKING
+        return
+    endIf
+    WOSK_PaleWork.Reset(akWorker, "work opens")
+    ObjectReference spot = _PaleMineSpot(akWorker)
+    if spot && (spot.IsDisabled() || spot.IsDeleted())
+        spot = None
+    endIf
+    ActorUtil.RemovePackageOverride(akWorker, _SandboxPackage())
+    _SetTravelTarget(akWorker, spot)
+    if spot
+        _PutTravelOn(akWorker, 30)
+    else
+        _TakeTravelOff(akWorker)
+    endIf
+    akWorker.EvaluatePackage()
+    Debug.Trace("WOSK-PALE-MINE work package=" + akWorker.GetCurrentPackage() + " worker=" + akWorker + " " + _WhereString(akWorker))
+    if StorageUtil.GetIntValue(akWorker, "WOSK_ExteriorRoute", 0) != 1
+        RegisterForSingleUpdate(2.0)
+    endIf
+EndFunction
+
+; At the marker he takes our copy of it (WOSK_PaleWork.MineTick); while that one
+; has his orders the travel package is off. Without it - not there yet, a fight,
+; a refusal - he walks to the marker and stands.
+Function _PaleMineWorkTick(Actor akWorker)
+    if StorageUtil.GetStringValue(akWorker, "WOSK_Contract", CONTRACT_IDLE) != CONTRACT_WORKING
+        return
+    endIf
+    ObjectReference spot = _PaleMineSpot(akWorker)
+    if !spot || spot.IsDisabled() || spot.IsDeleted()
+        WOSK_PaleWork.Stop(akWorker, "no marker")
+        return
+    endIf
+    if WOSK_PaleWork.MineTick(akWorker, spot)
+        _TakeTravelOff(akWorker)
+    elseIf akWorker.GetLinkedRef(_TravelKeyword()) != spot && !akWorker.IsDead()
+        _SetTravelTarget(akWorker, spot)
+        _PutTravelOn(akWorker, 30)
+        akWorker.EvaluatePackage()
+    endIf
+EndFunction
+
+; Opt-in via the worker tracker. The paired or recovery door is a candidate;
+; observing a crossing requires following the actor and reading SAIDA/DOOR-HOLD.
+Function _TracePaleMineRoute(Actor akWorker, string asContract)
+    ObjectReference home = _HomeTarget(akWorker)
+    if StorageUtil.GetIntValue(akWorker, "WOSK_ExteriorRoute", 0) == 1
+        home = StorageUtil.GetFormValue(akWorker, "WOSK_RouteReturn", None) as ObjectReference
+    endIf
+    ObjectReference originDoor = WOSK_Stump.ExteriorOfHome(home)
+    ObjectReference recoveryDoor = StorageUtil.GetFormValue(akWorker, "WOSK_ExitDoor", None) as ObjectReference
+    ObjectReference pairedDoor = None
+    if originDoor
+        pairedDoor = PO3_SKSEFunctions.GetDoorDestination(originDoor)
+    endIf
+    Debug.Trace("WOSK-MINE-ROUTE phase=" + asContract + " worker=" + akWorker + " task=" + StorageUtil.GetStringValue(akWorker, "WOSK_TaskId", "") + " startHours=" + StorageUtil.GetFloatValue(akWorker, "WOSK_ContractStartHours", -1.0) + \
+                " issueCell=" + StorageUtil.GetFormValue(akWorker, "WOSK_IssueCell", None) + " home=" + home + " homeOutside=" + originDoor + " homeInside=" + pairedDoor + " recoveryDoor=" + recoveryDoor + \
+                " destination=" + _PaleMineSpot(akWorker) + " package=" + akWorker.GetCurrentPackage() + " " + _WhereString(akWorker))
+EndFunction
+
+Float Function _PaleRouteDistance(ObjectReference akHome, ObjectReference akDestination)
+    if !akHome || !akDestination || akHome.IsDisabled() || akHome.IsDeleted() || !WOSK_Pale.ExteriorDestinationReady(akDestination)
+        return -1.0
+    endIf
+    ObjectReference origin = akHome
+    if !akHome.GetWorldSpace()
+        origin = WOSK_Stump.ExteriorOfHome(akHome)
+    endIf
+    if !origin || origin.GetWorldSpace() != akDestination.GetWorldSpace()
+        return -1.0
+    endIf
+    Float dx = origin.GetPositionX() - akDestination.GetPositionX()
+    Float dy = origin.GetPositionY() - akDestination.GetPositionY()
+    return Math.Sqrt(dx * dx + dy * dy)
+EndFunction
+
+string Function _NearestPaleSource(string asResourceType, ObjectReference akHome)
+    string nearest = ""
+    Float shortest = -1.0
+    Int n = WOSK_Registry.CountHoldSources("The Pale", asResourceType)
+    Int i = 0
+    while i < n
+        string sourceId = WOSK_Registry.GetHoldSourceId("The Pale", asResourceType, i)
+        if WOSK_DepletionScript.SourceStateOf("The Pale", sourceId, asResourceType) == "SAFE"
+            ObjectReference dest = _ResolveFormRef(WOSK_Registry.GetHoldSourceString("The Pale", sourceId, "destination", "")) as ObjectReference
+            Float distance = _PaleRouteDistance(akHome, dest)
+            if distance >= 0.0 && (shortest < 0.0 || distance < shortest)
+                shortest = distance
+                nearest = sourceId
+            endIf
+        endIf
+        i += 1
+    endwhile
+    return nearest
+EndFunction
+
+Float Function _PaleWorkHours(string asProfession, Int aiTask, string asTier)
+    Float multiplier = WOSK_Registry.GetTierFloat(asProfession, asTier, "durationMultiplier", 1.0)
+    if multiplier <= 0.0 || multiplier > 1.0
+        multiplier = 1.0
+    endIf
+    return WholeHours(WOSK_Registry.GetTaskFloat(asProfession, aiTask, "hours", 24.0), multiplier) / 3.0
+EndFunction
+
+Float Function _PalePromiseHours(Float afLeg, Float afWork)
+    ; The allowance stays in the promise, outside the route's working clocks.
+    return afLeg + afWork + afLeg + 2.0
+EndFunction
+
+string _paleQuoteToken = ""
+Actor _paleQuoteWorker
+ObjectReference _paleQuoteHome
+ObjectReference _paleQuoteDestination
+string _paleQuoteTask = ""
+string _paleQuoteSource = ""
+Float _paleQuoteLeg = 0.0
+Float _paleQuoteWork = 0.0
+
+Function PushPaleRouteQuote(Int aiSlot, string asTaskId, string asToken)
+    Actor worker = GetActorRef()
+    if !worker || WOSK_ControllerScript.WorkerHold(worker) != "The Pale" || (asTaskId != "fish_river" && asTaskId != "fish_cold" && asTaskId != "corundum")
+        return
+    endIf
+    string profession = _WorkerProfession(worker)
+    Int taskIndex = _FindTaskIndex(profession, asTaskId)
+    if taskIndex < 0 || StorageUtil.GetStringValue(worker, "WOSK_Contract", CONTRACT_IDLE) != CONTRACT_IDLE
+        return
+    endIf
+    string resourceType = WOSK_Registry.GetTaskString(profession, taskIndex, "resourceType", "")
+    ObjectReference home = _HomeTarget(worker)
+    string sourceId = _NearestPaleSource(resourceType, home)
+    ObjectReference dest = None
+    if sourceId != ""
+        dest = _ResolveFormRef(WOSK_Registry.GetHoldSourceString("The Pale", sourceId, "destination", "")) as ObjectReference
+    endIf
+    Float dist = _PaleRouteDistance(home, dest)
+    if dist < 0.0
+        WOSK_Panel.SetOutcome("paleroutequote", aiSlot, "UNAVAILABLE", asToken + "|" + asTaskId, 0)
+        return
+    endIf
+    Float leg = WOSK_Stump.LongLegHours(dist)
+    Float work = _PaleWorkHours(profession, taskIndex, StorageUtil.GetStringValue(worker, "WOSK_Tier", "apprentice"))
+    _paleQuoteWorker = worker
+    _paleQuoteHome = home
+    _paleQuoteDestination = dest
+    _paleQuoteTask = asTaskId
+    _paleQuoteSource = sourceId
+    _paleQuoteLeg = leg
+    _paleQuoteWork = work
+    _paleQuoteToken = asToken
+    Float promise = _PalePromiseHours(leg, work)
+    ; What the player is shown: the estimate, without the allowance (D498).
+    Int minutes = Math.Ceiling((leg + work + leg) * 60.0)
+    Debug.Trace("WOSK-PALE-QUOTE task=" + asTaskId + " source=" + sourceId + " distanceXY=" + dist + " out=" + leg + " work=" + work + " back=" + leg + " promise=" + promise + " minutes=" + minutes + " token=" + asToken)
+    WOSK_Panel.SetOutcome("paleroutequote", aiSlot, "READY", asToken + "|" + asTaskId, minutes)
+EndFunction
+
+; F41 etapa 7: the log of the walk on the routes of _OnPaleRoute. One line when
+; the worker stops (less than ROAD_STOP_UNITS in ROAD_STOP_SECONDS of real time),
+; one when he moves again, one when the leg ends. Read-only; its memory is of the
+; running process (a load or a pause starts the sample again and is counted).
+Float Property ROAD_STOP_UNITS = 64.0 AutoReadOnly
+Float Property ROAD_STOP_SECONDS = 5.0 AutoReadOnly
+; Lines of stop and go per leg; the line of the end is the 40th.
+Int Property ROAD_LINES = 39 AutoReadOnly
+; A longer gap between two ticks is a pause or a load, not a walk.
+Float Property ROAD_GAP_SECONDS = 10.0 AutoReadOnly
+; Faster than any walk: the worker was put there. Not summed as road.
+Float Property ROAD_JUMP_SPEED = 1000.0 AutoReadOnly
+
+string _roadPhase = ""
+Float _roadGame = 0.0
+Float _roadReal = 0.0
+Float _roadLastAt = -1.0
+Bool _roadSampled = false
+Bool _roadIndoors = false
+Bool _roadFrom = false
+Float _roadFromX = 0.0
+Float _roadFromY = 0.0
+Float _roadX = 0.0
+Float _roadY = 0.0
+Float _roadZ = 0.0
+Float _roadPath = 0.0
+Float _roadStraight = 0.0
+Float _roadSeen = 0.0
+Int _roadGaps = 0
+Int _roadJumps = 0
+Float _roadStillAt = 0.0
+Float _roadStillFor = 0.0
+Float _roadStillX = 0.0
+Float _roadStillY = 0.0
+Bool _roadStopped = false
+Int _roadStops = 0
+Float _roadStopSum = 0.0
+Int _roadWritten = 0
+Int _roadLost = 0
+
+Function _RoadLine(string asText)
+    if _roadWritten >= ROAD_LINES
+        _roadLost += 1
+        return
+    endIf
+    _roadWritten += 1
+    Debug.Trace(asText)
+EndFunction
+
+; Everything that could hold him, asked only when a line is written.
+string Function _RoadWhy(Actor akWorker, ObjectReference akTarget)
+    Actor guard = WOSK_Guards.GuardOf(akWorker)
+    string guardText = "none"
+    if guard
+        guardText = _DistText(akWorker, guard)
+    endIf
+    return " pos=" + (akWorker.GetPositionX() as Int) + "," + (akWorker.GetPositionY() as Int) + "," + (akWorker.GetPositionZ() as Int) + " cell=" + akWorker.GetParentCell() + " package=" + akWorker.GetCurrentPackage() + " combat=" + akWorker.IsInCombat() as Int + " combatTarget=" + akWorker.GetCombatTarget() + " talkPlayer=" + akWorker.IsInDialogueWithPlayer() as Int + " talkTarget=" + akWorker.GetDialogueTarget() + " scene=" + akWorker.GetCurrentScene() + " guardDist=" + guardText + " targetDist=" + _DistText(akWorker, akTarget)
+EndFunction
+
+Function _RoadMoving(Actor akWorker, ObjectReference akTarget, string asWhy)
+    if !_roadStopped
+        return
+    endIf
+    _roadStopped = false
+    _roadStopSum += _roadStillFor
+    _RoadLine("WOSK-ROAD moving leg=" + _roadPhase + " worker=" + akWorker + " why=" + asWhy + " stoppedSeconds=" + _roadStillFor + _RoadWhy(akWorker, akTarget))
+EndFunction
+
+; One sample per route tick (2 s) of a travel leg.
+Function _RoadTick(Actor akWorker, string asPhase, ObjectReference akTarget)
+    if !_OnPaleRoute(akWorker)
+        return
+    endIf
+    Float now = Utility.GetCurrentRealTime()
+    ; The stamp tells the same leg of the next contract from this one.
+    Float stamp = StorageUtil.GetFloatValue(akWorker, "WOSK_RouteStart_" + asPhase, 0.0)
+    if _roadPhase != asPhase || _roadGame != stamp
+        _RoadLegEnd(akWorker, "replaced")
+        _roadPhase = asPhase
+        _roadGame = stamp
+        _roadReal = 0.0
+        _roadLastAt = -1.0
+        _roadSampled = false
+        _roadFrom = false
+        _roadPath = 0.0
+        _roadStraight = 0.0
+        _roadSeen = 0.0
+        _roadGaps = 0
+        _roadJumps = 0
+        _roadStillFor = 0.0
+        _roadStopped = false
+        _roadStops = 0
+        _roadStopSum = 0.0
+        _roadWritten = 0
+        _roadLost = 0
+    endIf
+    Float step = now - _roadLastAt
+    Bool gap = _roadLastAt < 0.0 || step < 0.0 || step > ROAD_GAP_SECONDS
+    if gap
+        if _roadLastAt >= 0.0
+            _roadGaps += 1
+        endIf
+        step = 0.0
+    endIf
+    _roadLastAt = now
+    _roadReal += step
+    if !akWorker.Is3DLoaded()
+        _RoadMoving(akWorker, akTarget, "unloaded")
+        _roadSampled = false
+        return
+    endIf
+    Float x = akWorker.GetPositionX()
+    Float y = akWorker.GetPositionY()
+    Float z = akWorker.GetPositionZ()
+    Cell here = akWorker.GetParentCell()
+    Bool indoors = here && here.IsInterior()
+    if gap || !_roadSampled || indoors != _roadIndoors
+        ; Nothing to compare with: the first sample, a pause, or through a door.
+        _RoadMoving(akWorker, akTarget, "sample")
+        _roadStillAt = now
+        _roadStillFor = 0.0
+        _roadStillX = x
+        _roadStillY = y
+    else
+        Float dx = x - _roadX
+        Float dy = y - _roadY
+        Float dz = z - _roadZ
+        Float walked = Math.sqrt(dx * dx + dy * dy + dz * dz)
+        _roadSeen += step
+        if walked > ROAD_JUMP_SPEED * (step + 1.0)
+            _roadJumps += 1
+        else
+            _roadPath += walked
+        endIf
+        dx = x - _roadStillX
+        dy = y - _roadStillY
+        if dx * dx + dy * dy >= ROAD_STOP_UNITS * ROAD_STOP_UNITS
+            _RoadMoving(akWorker, akTarget, "walked")
+            _roadStillAt = now
+            _roadStillFor = 0.0
+            _roadStillX = x
+            _roadStillY = y
+        else
+            _roadStillFor = now - _roadStillAt
+            if !_roadStopped && _roadStillFor >= ROAD_STOP_SECONDS
+                _roadStopped = true
+                _roadStops += 1
+                _RoadLine("WOSK-ROAD stopped leg=" + _roadPhase + " worker=" + akWorker + " stoppedSeconds=" + _roadStillFor + _RoadWhy(akWorker, akTarget))
+            endIf
+        endIf
+    endIf
+    _roadSampled = true
+    _roadIndoors = indoors
+    _roadX = x
+    _roadY = y
+    _roadZ = z
+    if !indoors
+        if !_roadFrom
+            _roadFrom = true
+            _roadFromX = x
+            _roadFromY = y
+        endIf
+        Float sx = x - _roadFromX
+        Float sy = y - _roadFromY
+        _roadStraight = Math.sqrt(sx * sx + sy * sy)
+    endIf
+EndFunction
+
+; The line of the leg. seenSeconds and path are of the time he was loaded; a leg
+; walked out of the player's area has them short and closes by the clock.
+Function _RoadLegEnd(Actor akWorker, string asHow)
+    if _roadPhase == ""
+        return
+    endIf
+    string leg = _roadPhase
+    _roadPhase = ""
+    if _roadStopped
+        _roadStopped = false
+        _roadStopSum += _roadStillFor
+    endIf
+    Debug.Trace("WOSK-ROAD leg=" + leg + " worker=" + akWorker + " end=" + asHow + " realSeconds=" + _roadReal + " seenSeconds=" + _roadSeen + " gameHours=" + (Utility.GetCurrentGameTime() * 24.0 - _roadGame) + " straight=" + (_roadStraight as Int) + " path=" + (_roadPath as Int) + " stops=" + _roadStops + " stoppedSeconds=" + _roadStopSum + " jumps=" + _roadJumps + " gaps=" + _roadGaps + " linesDropped=" + _roadLost)
+EndFunction
+
 Function _ExteriorRouteTick(Actor akWorker)
     if GetActorRef() != akWorker || akWorker.IsDead()
         return
@@ -5894,6 +6615,7 @@ Function _ExteriorRouteTick(Actor akWorker)
         return
     endIf
     if StorageUtil.GetStringValue(akWorker, "WOSK_StumpFailure", "") != ""
+        _RoadLegEnd(akWorker, "failed")
         _StumpFailureReturnTick(akWorker)
         return
     endIf
@@ -5905,6 +6627,11 @@ Function _ExteriorRouteTick(Actor akWorker)
     endIf
     if WOSK_Guards.GuardOf(akWorker)
         WOSK_Guards.Tick(akWorker)
+    endIf
+    if phase == CONTRACT_TRAVELING_TO
+        _RoadTick(akWorker, phase, destination)
+    elseIf phase == CONTRACT_TRAVELING_BACK
+        _RoadTick(akWorker, phase, homeRef)
     endIf
     ; ASSUMPTION: after 72 game hours on either travel leg, cancel the batch
     ; and attempt a safe return. A leg closes earlier by the clock when the
@@ -5942,15 +6669,22 @@ Function _ExteriorRouteTick(Actor akWorker)
         endIf
         if !legByClock && _SameSpace(akWorker, destination) && akWorker.GetDistance(destination) <= 400.0
             if _TakeLeg(akWorker, CONTRACT_TRAVELING_TO)
-                _MarkObservedArrival(akWorker, CONTRACT_WORKING, CONTRACT_TRAVELING_TO)
+                _RoadLegEnd(akWorker, "observed")
+                string taskAtArrival = StorageUtil.GetStringValue(akWorker, "WOSK_TaskId", "")
+                if (taskAtArrival == "fish_cold" || taskAtArrival == "fish_river" || taskAtArrival == "corundum") && _OnPaleRoute(akWorker)
+                    WOSK_WorkerState.RouteMark(akWorker, CONTRACT_WORKING)
+                else
+                    _MarkObservedArrival(akWorker, CONTRACT_WORKING, CONTRACT_TRAVELING_TO)
+                endIf
                 _EnterWorking(akWorker)
-                Debug.Trace("WOSK-ROUTE pilot=herb_common phase=WORKING arrival=observed action=zone_simulation pickup=0")
+                Debug.Trace("WOSK-ROUTE task=" + taskAtArrival + " phase=WORKING arrival=observed pickup=0")
                 _ReleaseLeg(akWorker, CONTRACT_TRAVELING_TO)
             endIf
         elseIf legByClock || _LegByClock(akWorker, CONTRACT_TRAVELING_TO, destination)
+            _RoadLegEnd(akWorker, "clock")
             _CarryFromLeg(akWorker, CONTRACT_WORKING, CONTRACT_TRAVELING_TO)
             _EnterWorking(akWorker)
-            Debug.Trace("WOSK-ROUTE pilot=herb_common phase=WORKING arrival=clock action=zone_simulation pickup=0")
+            Debug.Trace("WOSK-ROUTE task=" + StorageUtil.GetStringValue(akWorker, "WOSK_TaskId", "") + " phase=WORKING arrival=clock pickup=0")
             _ReleaseLeg(akWorker, CONTRACT_TRAVELING_TO)
         else
             _StallReroute(akWorker, destination, "out")
@@ -5992,6 +6726,12 @@ Function _ExteriorRouteTick(Actor akWorker)
                 gathered = _PaleFlowerTick(akWorker)
             endIf
         endIf
+        string workTask = StorageUtil.GetStringValue(akWorker, "WOSK_TaskId", "")
+        if !workDone && (workTask == "fish_cold" || workTask == "fish_river") && _OnPaleRoute(akWorker)
+            WOSK_PaleWork.FishTick(akWorker, destination)
+        elseIf !workDone && workTask == "corundum" && _OnPaleRoute(akWorker)
+            _PaleMineWorkTick(akWorker)
+        endIf
         if gathered && workDone
             ; Out of the live area, or past the limit, the work ended by the
             ; clock: the return starts when the work ran out, not at this tick.
@@ -5999,21 +6739,23 @@ Function _ExteriorRouteTick(Actor akWorker)
                 WOSK_WorkerState.RouteMarkAt(akWorker, CONTRACT_TRAVELING_BACK, CONTRACT_WORKING, StorageUtil.GetFloatValue(akWorker, "WOSK_RouteWork", 0.0))
             endIf
             _EnterTravelingBack(akWorker)
-            Debug.Trace("WOSK-ROUTE pilot=herb_common phase=TRAVELING_BACK pickup=0")
+            Debug.Trace("WOSK-ROUTE task=" + StorageUtil.GetStringValue(akWorker, "WOSK_TaskId", "") + " phase=TRAVELING_BACK pickup=0")
         endIf
     elseIf !legByClock && _SameSpace(akWorker, homeRef) && akWorker.GetDistance(homeRef) <= HOME_ARRIVAL_RADIUS_UNITS
         if !_TakeLeg(akWorker, CONTRACT_TRAVELING_BACK)
             RegisterForSingleUpdate(2.0)
             return
         endIf
+        _RoadLegEnd(akWorker, "observed")
         _MarkObservedArrival(akWorker, CONTRACT_AWAITING_PICKUP, CONTRACT_TRAVELING_BACK)
-        Debug.Trace("WOSK-ROUTE pilot=herb_common phase=AWAITING_PICKUP arrival=observed")
+        Debug.Trace("WOSK-ROUTE task=" + StorageUtil.GetStringValue(akWorker, "WOSK_TaskId", "") + " phase=AWAITING_PICKUP arrival=observed")
         _ArrivedHome(akWorker, 0)
         _ReleaseLeg(akWorker, CONTRACT_TRAVELING_BACK)
         return
     elseIf legByClock || _LegByClock(akWorker, CONTRACT_TRAVELING_BACK, homeRef)
+        _RoadLegEnd(akWorker, "clock")
         _CarryFromLeg(akWorker, CONTRACT_AWAITING_PICKUP, CONTRACT_TRAVELING_BACK)
-        Debug.Trace("WOSK-ROUTE pilot=herb_common phase=AWAITING_PICKUP arrival=clock")
+        Debug.Trace("WOSK-ROUTE task=" + StorageUtil.GetStringValue(akWorker, "WOSK_TaskId", "") + " phase=AWAITING_PICKUP arrival=clock")
         _ArrivedHome(akWorker, 0)
         _ReleaseLeg(akWorker, CONTRACT_TRAVELING_BACK)
         return
@@ -6067,16 +6809,13 @@ Bool Function RegionalLaborAllowed(string asTaskId, string asHold) global
 EndFunction
 
 ; Mining furniture can run MineOreScript even through sandbox AI. These zone
-; contracts wait on the travel package instead; no Use/Activate/mining action.
+; contracts go to the marker and work on our copy of it, which has no script.
 Bool Function _PaleQuarryWait(Actor akWorker)
     string resource = StorageUtil.GetStringValue(akWorker, "WOSK_ContractResourceType", "")
     if SourceHold() != "The Pale" || (resource != "pale_stone" && resource != "pale_clay")
         return false
     endIf
-    ActorUtil.RemovePackageOverride(akWorker, _SandboxPackage())
-    _SetTravelTarget(akWorker, StorageUtil.GetFormValue(akWorker, "WOSK_ContractDestination", None) as ObjectReference)
-    ActorUtil.AddPackageOverride(akWorker, _TravelPackage(), 30, 0)
-    akWorker.EvaluatePackage()
+    _ApplyPaleMineWork(akWorker)
     return true
 EndFunction
 
@@ -6170,7 +6909,7 @@ Bool Function _PaleFlowerTick(Actor akWorker)
             Debug.Trace("WOSK-PALE herb-target step=" + cursor + " flower=" + index + " plant=" + plant + " why=" + WOSK_Pale.FlowerWhy(index) + " dist=" + _DistText(akWorker, plant) + " pickup=0")
             _SetTravelTarget(akWorker, plant)
             ActorUtil.RemovePackageOverride(akWorker, _SandboxPackage())
-            ActorUtil.AddPackageOverride(akWorker, _TravelPackage(), 30, 0)
+            _PutTravelOn(akWorker, 30)
             akWorker.EvaluatePackage()
         elseIf _StallReroute(akWorker, plant, "flower") == 2
             StorageUtil.SetIntValue(akWorker, "WOSK_PaleFlowerCursor", cursor + 1)
@@ -6200,7 +6939,7 @@ Bool Function _PaleFlowerTick(Actor akWorker)
         endIf
         StorageUtil.SetIntValue(akWorker, batchKey, StorageUtil.GetIntValue(akWorker, batchKey, 0) + actual)
     endIf
-    ActorUtil.RemovePackageOverride(akWorker, _TravelPackage())
+    _TakeTravelOff(akWorker)
     ActorUtil.AddPackageOverride(akWorker, _SandboxPackage(), 30, 0)
     akWorker.EvaluatePackage()
     Debug.Trace("WOSK-PALE flower=" + index + " step=" + cursor + " activated=" + activated + " inventoryDelta=" + actual + " harvested=" + plant.IsHarvested() + " pickup=0")

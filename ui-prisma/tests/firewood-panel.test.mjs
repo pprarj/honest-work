@@ -30,7 +30,7 @@ const captured = {
 const task = { id: "labor_firewood", label: "Firewood", profession: "laborer", minTier: "apprentice", minTierLabel: "Apprentice", hours: 1, batchMin: 10, batchMax: 20, incidentChance: 0, basePricePerUnit: 5 };
 const worker = { slot: 0, name: "Belrand", profession: "laborer", tier: "apprentice", hold: "Whiterun", canIssue: true, state: "Idle", hoursLeft: -1 };
 
-function mount() {
+function mount(options = {}) {
   const values = [], effects = [], listeners = new Map();
   let cursor = 0, pending = [];
   const harness = {
@@ -52,7 +52,7 @@ function mount() {
         addEventListener: (name, fn) => listeners.set(name, fn),
         removeEventListener: (name, fn) => { if (listeners.get(name) === fn) listeners.delete(name); },
       };
-      const props = { config: { tasks: [task], tiers: [] }, worker: selected, sources: { hold: "Whiterun", sources: [] }, sendOrder: (_label, run) => run() };
+      const props = { config: { tasks: [task], tiers: [] }, worker: selected, sources: { hold: "Whiterun", sources: [] }, sendOrder: (_label, run) => run(), ...options };
       cursor = 0;
       ContractsView(props);
       const work = pending; pending = []; work.forEach(effect => effect());
@@ -141,6 +141,111 @@ test("component shows partial and legacy messages without a made-up duration", (
       assert.match(text(card(tree)), /unavailable/);
       assert.match(text(detail(tree)), /^unavailable$/);
     }
+    panel.close();
+  }
+});
+
+test("Pale corundum uses the current slot and quote for the promised time and issue", () => {
+  const selected = { ...worker, profession: "miner", hold: "The Pale", slot: 5 };
+  const corundum = { ...task, id: "corundum", label: "Corundum ore", profession: "miner", hours: 12 };
+  const panel = mount({
+    config: { tasks: [corundum], tiers: [] },
+    sources: { hold: "The Pale", sources: [{ taskId: "corundum", hold: "The Pale", veins: 2, units: 16, reason: "" }] },
+    miningQuotes: { hold: "The Pale", quotes: [{ taskId: "corundum", minSlots: 1, maxSlots: 2, unitsPerSlot: 8 }] },
+  });
+  const button = tree => nodes(tree, n => n.type === "button" && text(n) === "Issue contract")[0];
+  const closed = panel.render(selected);
+  assert.match(text(card(closed)), /Quote pending/);
+  assert.doesNotMatch(text(card(closed)), /Available|gold/);
+  assert.match(panel.orders.at(-1)[1], /^quote:pale:corundum:pr[0-9]+$/);
+  assert.equal(button(closed).props.disabled, true);
+  const requested = token(panel);
+  const terms = { action: "paleroutequote", slot: 5, code: "READY", number: 1272, arg: requested + "|corundum" };
+  panel.receive({ ...terms, arg: "pr0|corundum" });
+  assert.equal(button(panel.render(selected)).props.disabled, true);
+  panel.receive(terms);
+  const ready = panel.render(selected);
+  assert.equal(text(detail(ready)), "~22 h");
+  assert.match(text(card(ready)), /~22 hWork \+ travel/);
+  assert.match(text(ready), /Total time includes work and travel\./);
+  button(ready).props.onClick();
+  assert.deepEqual(panel.orders.at(-1), [5, "corundum:pale:" + requested]);
+  panel.close();
+});
+
+test("the hours of a long route are whole and never rounded down", () => {
+  const selected = { ...worker, profession: "fisher", hold: "The Pale", slot: 5 };
+  const river = { ...task, id: "fish_river", label: "River fish", profession: "fisher" };
+  for (const [minutes, shown] of [[600, "~10 h"], [601, "~11 h"], [205, "~4 h"], [30, "~1 h"]]) {
+    const panel = mount({ config: { tasks: [river], tiers: [] },
+      sources: { hold: "The Pale", sources: [{ taskId: "fish_river", hold: "The Pale", veins: -1, units: 12, reason: "" }] } });
+    panel.render(selected);
+    panel.receive({ action: "paleroutequote", slot: 5, code: "READY", number: minutes, arg: token(panel) + "|fish_river" });
+    assert.equal(text(detail(panel.render(selected))), shown);
+    panel.close();
+  }
+});
+
+test("issuing pins the open task, and the page comes back on it under contract", () => {
+  const selected = { ...worker, profession: "miner", hold: "The Pale", slot: 5 };
+  const iron = { ...task, id: "iron", label: "Iron ore", profession: "miner" };
+  const corundum = { ...task, id: "corundum", label: "Corundum ore", profession: "miner" };
+  const data = {
+    config: { tasks: [iron, corundum], tiers: [] },
+    sources: { hold: "The Pale", sources: ["iron", "corundum"].map(taskId => ({ taskId, hold: "The Pale", veins: 2, units: 16, reason: "" })) },
+    miningQuotes: { hold: "The Pale", quotes: ["iron", "corundum"].map(taskId => ({ taskId, minSlots: 1, maxSlots: 2, unitsPerSlot: 8 })) },
+  };
+  let open = "corundum";
+  const panel = mount({ ...data, openTask: open, onOpenTask: id => { open = id; } });
+  panel.render(selected);
+  panel.receive({ action: "paleroutequote", slot: 5, code: "READY", number: 600, arg: token(panel) + "|corundum" });
+  open = "";
+  nodes(panel.render(selected), n => n.type === "button" && text(n) === "Issue contract")[0].props.onClick();
+  assert.equal(open, "corundum");
+  panel.close();
+  const back = mount({ ...data, openTask: open, onOpenTask: () => {} });
+  const tree = back.render({ ...selected, canIssue: false, state: "Traveling", hoursLeft: 9 });
+  assert.match(text(nodes(tree, n => n.props.className?.split(" ").includes("is-active") || n.props["aria-pressed"] === true)), /Corundum/);
+  assert.match(text(detail(tree)), /^Under contract/);
+  back.close();
+});
+
+test("Pale offer hides price and disables issuing on a route or source refusal", () => {
+  const selected = { ...worker, profession: "miner", hold: "The Pale", slot: 5 };
+  const corundum = { ...task, id: "corundum", label: "Corundum ore", profession: "miner" };
+  for (const reason of ["", "NOT_READY"]) {
+    const panel = mount({
+      config: { tasks: [corundum], tiers: [] },
+      sources: { hold: "The Pale", sources: [{ taskId: "corundum", veins: 2, units: 16, reason }] },
+      miningQuotes: { hold: "The Pale", quotes: [{ taskId: "corundum", minSlots: 1, maxSlots: 2, unitsPerSlot: 8 }] },
+    });
+    panel.render(selected);
+    panel.receive({ action: "paleroutequote", slot: 5, code: reason ? "READY" : "UNAVAILABLE",
+      number: reason ? 1272 : 0, arg: token(panel) + "|corundum" });
+    const view = panel.render(selected);
+    assert.match(text(card(view)), reason ? /Not ready/ : /Route unavailable/);
+    assert.doesNotMatch(text(card(view)), /Available|gold/);
+    assert.ok(nodes(view, n => n.type === "button" && text(n) === "Issue contract")[0].props.disabled);
+    panel.close();
+  }
+});
+
+test("guarded price is shown only with an eligible guard and actual fee terms", () => {
+  const selected = { ...worker, profession: "hunter" };
+  const hunting = { ...task, id: "hunt_small", label: "Small game", profession: "hunter" };
+  const guard = { refused: "GUARD", place: "Waits at Whiterun" };
+  for (const [followers, guardFee, expected, enabled] of [
+    [[guard], { rate: 0.25, min: 40 }, /With bodyguard: ~90-140 gold/, true],
+    [[guard], { rate: 0, min: 0 }, /bodyguard included at no extra charge/i, true],
+    [[guard], undefined, /No bodyguard quote/, false],
+    [[{ ...guard, place: "Escorting Liv" }], { rate: 0.25, min: 40 }, /No bodyguard is free/, false],
+  ]) {
+    const panel = mount({ config: { tasks: [hunting], tiers: [], guardFee }, followers: { followers } });
+    const view = panel.render(selected);
+    assert.match(text(view), expected);
+    const button = nodes(view, n => n.type === "button" && text(n) === "With bodyguard")[0];
+    assert.equal(button.props.disabled, !enabled);
+    if (!enabled) assert.doesNotMatch(text(view), /With bodyguard: ~/);
     panel.close();
   }
 });

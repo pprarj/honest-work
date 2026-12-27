@@ -23,6 +23,9 @@ project(
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# What the log calls this build. The Papyrus side says the same (WOSK_Registry).
+set(HONESTWORK_BUILD_LABEL "2.1.0")
+
 # ---------------------------------------------------------------------------
 # Version.h generated from src/Version.h.in. @ONLY: only expands @VAR@.
 # ---------------------------------------------------------------------------
@@ -78,6 +81,7 @@ add_commonlibsse_plugin(
         src/Core/WorkerNatives.cpp
         src/UI/PrismaPanel.cpp
         src/UI/PanelHost.cpp
+        src/UI/CameraHold.cpp
         src/UI/SettingsPage.cpp
 )
 
@@ -190,6 +194,7 @@ add_executable(HonestWorkTests
     tests/test_settings.cpp
     tests/test_chop_permit.cpp
     tests/test_panel_host.cpp
+    tests/test_camera_hold.cpp
     tests/test_init_payload.cpp
     src/UI/PanelHost.cpp
     src/Core/Settings.cpp

@@ -18,12 +18,13 @@ test("BAC01 the back line names the worker and says the batch is ready", () => {
   assert.match(line, /ready to collect/);
 });
 
-test("BAC02 the credit text says where the count came from, never contradicts it", () => {
+test("BAC02 empty history does not attribute the progression count to hiring", () => {
   const withCredit = creditLine(15, row(0));
   const none = creditLine(0, row(0));
   console.log("MEDIDA BAC02", withCredit, "|", none);
-  assert.match(withCredit, /15 contract\(s\) of experience/);
-  assert.match(withCredit, /None settled with you yet/);
+  assert.match(withCredit, /No settled contracts in this history/);
+  assert.match(withCredit, /rank progress can include earlier experience/);
+  assert.doesNotMatch(withCredit, /15|came with/);
   assert.equal(none, "No contract settled yet.");
 });
 

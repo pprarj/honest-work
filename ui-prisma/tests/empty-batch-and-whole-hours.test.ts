@@ -37,6 +37,11 @@ test("EMP03 the back line and the answer to the order say the contract closes", 
   assert.match(said.text, /contract is closed/);
 });
 
+test("EMP04 a source the player had emptied gives the gold back and says how much", () => {
+  const said = wordOutcome({ action: "collect", code: "COLLECTED", arg: "REFUND", number: 180, slot: 0 } as never, "Eirik");
+  assert.equal(said.text, "The vein was already mined out - 180 gold returned.");
+});
+
 test("HRS01 hours are whole: 6 h x 0.85 is 5, 10 h x 0.85 is 9 (the half goes up), 168 h x 0.8 is 134", () => {
   assert.equal(hoursFor(task(6), tier(0.85)), 5);
   assert.equal(hoursFor(task(10), tier(0.85)), 9);

@@ -36,7 +36,7 @@ const calls = [];
 window.hwHireCandidate = text => calls.push(JSON.parse(text));
 function render(list = candidates, canHire = true, employed = 0) {
   return RecruitView({ recruit: {cap: 3, candidates: list, canHire}, employed,
-    sendOrder: (_, action) => action(), onHire: spot => calls.push({removed: spot}) });
+    sendOrder: (_, action, scope) => { calls.push(scope); action(); } });
 }
 const radios = tree => nodes(tree, n => n.type === "input" && n.props.type === "radio");
 const hires = tree => nodes(tree, n => n.type === "button" && n.props["aria-label"]?.startsWith("Hire "));
@@ -53,7 +53,7 @@ test("Recruit radios preserve defaults, profession order, identity and hire payl
   tree = render();
   assert.deepEqual(hires(tree).map(n => n.props["aria-label"]), ["Hire Miner Seven", "Hire Miner Nine"]);
   hires(tree)[0].props.onClick();
-  assert.deepEqual(calls, [{removed: 7}, {spot: 7}]);
+  assert.deepEqual(calls, [{ action: "hire", spot: 7, name: "Miner Seven", hold: "" }, {spot: 7}]);
   tree = render(candidates.filter(c => c.spot !== 7));
   assert.equal(radios(tree)[2].props.checked, true);
   assert.deepEqual(hires(tree).map(n => n.props["aria-label"]), ["Hire Miner Nine"]);

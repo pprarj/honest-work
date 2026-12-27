@@ -23,6 +23,9 @@ namespace HonestWork::Version
 	// Human-readable version, e.g. "0.1.0".
 	inline constexpr auto kString = "@PROJECT_VERSION@";
 
+	// Release and candidate, as the maintainer names them, e.g. "2.1 F41E7".
+	inline constexpr auto kBuild = "@HONESTWORK_BUILD_LABEL@";
+
 	// Name used for the log file (HonestWork.log) and log lines.
 	inline constexpr auto kProjectName = "@PROJECT_NAME@";
 }

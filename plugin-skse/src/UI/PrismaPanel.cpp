@@ -12,6 +12,7 @@
 #include "Core/ModEventBridge.h"
 #include "Core/ProfessionsRegistry.h"
 #include "Core/Settings.h"
+#include "UI/CameraHold.h"
 #include "UI/InitPayload.h"
 #include "UI/SettingsPage.h"
 
@@ -58,7 +59,10 @@ namespace HonestWork::UI::PrismaPanel
 		// hosts read the button id instead. So a sink put ahead of the engine's
 		// own sinks (PrependEventSink) clears that name on wheel buttons while
 		// our page has focus: the hosts still scroll, the camera hears no zoom.
-		// ASSUMPTION: the camera matches the user event name, not the button id.
+		// The camera does match the name (read in the 1.7.104 executable), but the
+		// name is only half of it: UI/CameraHold refuses the wheel and the mouse
+		// where the camera takes them. This sink stays as the fallback for a
+		// runtime where that refusal cannot be installed.
 		std::atomic<bool> g_wheelNoted{ false };
 
 		void NoteOpening(const char* a_how)
@@ -66,6 +70,7 @@ namespace HonestWork::UI::PrismaPanel
 			g_wheelNoted.store(false);
 			spdlog::info("PrismaPanel: panel opened ({}) on {}; the wheel is held back from the camera while it has focus",
 				a_how, g_prismaUI ? g_prismaUI->Name() : "no host");
+			CameraHold::Opened(a_how, g_prismaUI ? g_prismaUI->Name() : "no host");
 		}
 
 		class WheelSink : public RE::BSTEventSink<RE::InputEvent*>
@@ -77,6 +82,7 @@ namespace HonestWork::UI::PrismaPanel
 				if (!a_events || !*a_events || !g_prismaUI || !g_view || !g_prismaUI->HasFocus(g_view)) {
 					return RE::BSEventNotifyControl::kContinue;
 				}
+				CameraHold::BeforeEngine(*a_events);
 				for (auto* event = *a_events; event; event = event->next) {
 					if (event->GetEventType() != RE::INPUT_EVENT_TYPE::kButton || event->GetDevice() != RE::INPUT_DEVICE::kMouse) {
 						continue;
@@ -850,6 +856,7 @@ namespace HonestWork::UI::PrismaPanel
 		// it was given to, so the next opening starts without it.
 		void SendPanelClosed(const char* a_how)
 		{
+			CameraHold::Closed(a_how);
 			spdlog::info("PrismaPanel: panel closed ({}), {} sent", a_how, Core::ModEventBridge::kEventPanelClosed);
 			Core::ModEventBridge::Send(Core::ModEventBridge::kEventPanelClosed, "", 0.0f);
 		}
@@ -960,6 +967,7 @@ namespace HonestWork::UI::PrismaPanel
 			RE::BSEventNotifyControl ProcessEvent(
 				RE::InputEvent* const* a_events, RE::BSTEventSource<RE::InputEvent*>*) override
 			{
+				CameraHold::AfterEngine();
 				if (!a_events) {
 					return RE::BSEventNotifyControl::kContinue;
 				}
@@ -1134,6 +1142,7 @@ namespace HonestWork::UI::PrismaPanel
             []() { SendPanelClosed("host exit"); },
             std::string(reinterpret_cast<const char*>(html.data()), html.size()));
         g_prismaUI = &g_host;
+        CameraHold::SetFocusTest([]() { return g_prismaUI && g_view && g_prismaUI->HasFocus(g_view); });
 
 		g_initPayload = BuildInitPayload();
 		{

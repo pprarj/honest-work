@@ -131,13 +131,13 @@ function FollowersSection({ followers, full, sendOrder }: { followers: HwFollowe
 // Fase 17 B (D172): the Recruit tab (D104, D161) - candidates as cards, tier
 // as a node, where each one waits, the price and the button. Papyrus answers a
 // hire with a refreshed list and a message (D104), shown in the answer line.
-export function RecruitView({ recruit, followers, employed, house, sendOrder, onHire }: { recruit: HwRecruitPayload; followers?: HwFollowersPayload | null; employed: number; house?: HouseInfo; sendOrder: SendOrder; onHire: (spot: number) => void }) {
+export function RecruitView({ recruit, followers, employed, house, sendOrder }: { recruit: HwRecruitPayload; followers?: HwFollowersPayload | null; employed: number; house?: HouseInfo; sendOrder: SendOrder }) {
   // Fase 26: the count follows the live worker list (pushed on every state
   // change); recruit.hired is only what the list said when it was pushed.
   const hired = employed;
   // D442: the cap is the agent's hold's; with no hold named (hotkey) the count is every
   // worker and says nothing about a cap, so the hold Papyrus counted decides.
-  const full = recruit.hold ? hired >= recruit.cap : recruit.hired >= recruit.cap;
+  const full = (recruit.hold ? hired : recruit.hired ?? hired) >= recruit.cap;
   // D184: only the panel the Hiring Agent opened can hire.
   const canHire = recruit.canHire === true;
   const [filter, setFilter] = useState("");
@@ -154,12 +154,6 @@ export function RecruitView({ recruit, followers, employed, house, sendOrder, on
           <div className="hw-small-figure">
             <span className="hw-small-value">{recruit.candidates.length}</span>
             <span className="hw-small-label">Candidates</span>
-          </div>
-          <div className="hw-small-figure">
-            <span className="hw-small-value">
-              {recruit.hold ? `${hired} / ${recruit.cap}` : hired}
-            </span>
-            <span className="hw-small-label">Workers employed</span>
           </div>
         </div>
       </section>
@@ -233,8 +227,8 @@ export function RecruitView({ recruit, followers, employed, house, sendOrder, on
                   title={blockedText(c) || (full ? "No place free in this hold" : undefined)}
                   onClick={() => {
                     // D254: the card leaves the list now; Papyrus's list brings it back on a refusal.
-                    onHire(c.spot);
-                    sendOrder(`Hire ${c.name} for ${gold(c.price)} gold.`, () => HostBridge.hireCandidate(c.spot));
+                    sendOrder(`Hire ${c.name} for ${gold(c.price)} gold.`, () => HostBridge.hireCandidate(c.spot),
+                      { action: "hire", spot: c.spot, name: c.name, hold: recruit.hold ?? "" });
                   }}
                 >
                   Hire

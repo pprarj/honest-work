@@ -27,6 +27,8 @@
 .hw-main-scroll { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 2rem; padding-right: .3rem; }
 .hw-page-head { display: flex; flex-wrap: wrap; gap: 1rem 2rem; align-items: flex-start; justify-content: space-between; margin-bottom: 1.3rem; }
 .hw-page-head h1 { font: 600 2.65rem/1.1 var(--font-title); margin: 0; }
+.hw-recruit-cap { margin: 0; align-self: center; padding-right: .75rem; }
+.hw-recruit-cap strong { white-space: nowrap; }
 .hw-hold-nav { flex: 0 1 60rem; min-width: 0; max-width: 100%; display: flex; flex-direction: column; gap: .7rem; }
 .hw-hold-bar { display: flex; flex-wrap: wrap; gap: .5rem; }
 .hw-hold-button { display: inline-flex; align-items: center; gap: .55rem; min-width: 0; max-width: 100%; padding: .45rem .75rem; color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); font: 600 .95rem/1.2 var(--font-text); cursor: pointer; }
@@ -81,12 +83,13 @@
 .hw-contract-layout { display: flex; flex-direction: column; gap: 1.2rem; }
 .hw-contract-feature { order: 0; display: grid; grid-template-columns: minmax(0,1.75fr) minmax(21rem,1fr); border: 1px solid var(--line-strong); }
 .hw-contract-picture { display: flex; align-items: end; padding: 2.5rem; min-height: 24rem; color: #fff0d7; background: #2f2c24; }
+.hw-contract-picture > div { min-width: 0; max-width: 100%; background: #181510; padding: .35rem .65rem; }
 .hw-contract-picture .hw-detail-title { color: inherit; font-size: clamp(2rem,4.3vw,4.7rem); line-height: 1.04; margin: .2rem 0 0; overflow-wrap: anywhere; }
 .hw-detail { padding: 1.7rem; background: var(--surface); min-width: 0; }
 .hw-detail h3 { font-size: 1rem; margin: 0 0 .7rem; }
 .hw-detail > .hw-eyebrow { display: block; margin-bottom: .8rem; }
 .hw-contract-time { display: flex; align-items: baseline; flex-wrap: wrap; gap: .35rem .7rem; }
-.hw-contract-time strong { font: 600 clamp(1.7rem,2.6vw,3.1rem)/1.15 var(--font-title); color: var(--accent); overflow-wrap: anywhere; }
+.hw-contract-time strong { font: 600 1.2rem/1.2 var(--font-text); color: var(--accent); overflow-wrap: anywhere; }
 .hw-contract-time span { font-size: 1.15rem; color: var(--text-dim); white-space: nowrap; }
 .hw-clock-note { font-size: .85rem; margin: .3rem 0 1.1rem; }
 .hw-detail-figures { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: .6rem; padding: .8rem 0; margin: 0 0 1rem; border-block: 1px solid var(--line-strong); }
@@ -115,7 +118,7 @@
 .hw-node-name { font: 600 .95rem/1.18 var(--font-text); color: inherit; }
 /* F40 etapa 18 (D469): the name sits on a dark plate of its own, so a bright spot of the
    picture beside it (the clay deposit) does not read as part of the name. */
-.hw-node-name { align-self: flex-start; max-width: 100%; padding: .1rem .6rem .1rem .3rem; background: rgba(24, 21, 16, .78); border-radius: .15rem; }
+.hw-node-name { align-self: flex-start; max-width: 100%; padding: .1rem .6rem .1rem .3rem; background: #181510; border-radius: .15rem; overflow-wrap: anywhere; }
 .hw-node-meta { display: block; font-size: .75rem; margin-top: .3rem; }
 .hw-node-hours { color: #fff0d7; display: block; white-space: normal; }
 .hw-node .hw-tag { margin-top: .3rem; font-size: .7rem; background: #15130dcc; color: #fff0d7; }

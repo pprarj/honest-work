@@ -109,9 +109,9 @@ export function WorkerView({ config, worker, history, gear, dismissFee, house, s
         </div>
         <div className="hw-hero-figures">
           <SmallFigure value={tierName(worker.tier)} label="Tier" />
-          <SmallFigure value={String(completed)} label="Contracts completed" />
+          <SmallFigure value={String(completed)} label="Contracts toward rank" />
           <SmallFigure value={gold(stats?.goldSpent ?? 0)} label="Gold spent on contracts" />
-          <SmallFigure value={gold(stats?.valueDelivered ?? 0)} label="Goods collected (value)" />
+          <SmallFigure value={`${gold(stats?.valueDelivered ?? 0)} gold`} label="Value collected" />
         </div>
       </section>
 
@@ -187,9 +187,9 @@ export function WorkerView({ config, worker, history, gear, dismissFee, house, s
                   <th>When</th>
                   <th>Work</th>
                   <th>Outcome</th>
-                  <th className="hw-num">Batch</th>
+                  <th className="hw-num">Batch (units)</th>
                   <th className="hw-num">Paid</th>
-                  <th className="hw-num">Goods (value)</th>
+                  <th className="hw-num">Goods value (gold)</th>
                 </tr>
               </thead>
               <tbody>
@@ -280,7 +280,8 @@ export function WorkerView({ config, worker, history, gear, dismissFee, house, s
             <div className="hw-confirm">
               <p>
                 {retired ? "Pension off" : "Dismiss"} {worker.name}?
-                {dismissFee !== undefined && dismissFee > 0 ? ` It costs ${gold(dismissFee)} gold.` : ""}
+                {dismissFee === 0 ? " Free of charge."
+                  : dismissFee !== undefined && dismissFee > 0 ? ` Current fee: ${gold(dismissFee)} gold.` : ""}
               </p>
               <div className="hw-button-row">
                 <button

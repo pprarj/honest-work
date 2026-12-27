@@ -57,6 +57,7 @@ import {
   tierOf,
   tierRank,
   visibleTasks,
+  type SourceTone,
 } from "../model";
 
 interface Props {
@@ -66,6 +67,10 @@ interface Props {
   miningQuotes?: HwMiningQuotesPayload | null;
   sendOrder: SendOrder;
   followers?: HwFollowersPayload | null;
+  issuing?: boolean;
+  /** The task to open on, and the answer when another one is opened. */
+  openTask?: string;
+  onOpenTask?: (taskId: string) => void;
 }
 
 // The unknown-source notes already sent to the host (once per task and reason, per page load).
@@ -77,7 +82,7 @@ let quoteSequence = 0;
 // needs; a detail card with the facts and the button. Same requests as before
 // (Fase 15 filter and lock, D137 occupied gamble); every refusal is Papyrus's
 // and comes back on screen (D171).
-export function ContractsView({ config, worker, sources, miningQuotes, sendOrder, followers }: Props) {
+export function ContractsView({ config, worker, sources, miningQuotes, sendOrder, followers, issuing = false, openTask = "", onOpenTask }: Props) {
   const [firewoodQuote, setFirewoodQuote] = useState<HwOutcome | null>(null);
   useEffect(() => {
     setFirewoodQuote(null);
@@ -96,7 +101,11 @@ export function ContractsView({ config, worker, sources, miningQuotes, sendOrder
     HostBridge.issueContract(slot, `quote:firewood:${token}`);
     return () => window.removeEventListener(HW_OUTCOME_EVENT, receive);
   }, [worker?.slot, worker?.hold, worker?.profession, worker?.tier, worker?.canIssue]);
-  const [taskId, setTaskId] = useState("");
+  const [taskId, setTaskId] = useState(openTask);
+  const openOn = (id: string) => {
+    setTaskId(id);
+    onOpenTask?.(id);
+  };
   const [occupiedConfirm, setOccupiedConfirm] = useState<string | null>(null);
   useEffect(() => setOccupiedConfirm(null), [worker?.slot, taskId]);
 
@@ -117,6 +126,57 @@ export function ContractsView({ config, worker, sources, miningQuotes, sendOrder
     }
   }, [config.tasks, sources, worker?.profession, worker?.hold]);
 
+  // F40 etapa 17 (D460): one node per task name in the worker's hold; the regional task
+  // takes the place of the Whiterun one of the same name.
+  // F40 etapa 19 (D474): and only the tasks the hold has a source of; the others leave the page.
+  const visible = worker ? visibleTasks(config.tasks, worker).filter((t) => offeredInHold(t, worker.hold)) : [];
+  // F3/F4 (etapa 10): ids matched without case; the hold is the worker's own, the source list's
+  // only where the worker list has none (it said "THE HOLD" for Una and Aslaug before).
+  const index = sourceIndex(sources?.sources);
+  const rowOf = (t: HwTaskInfo): HwSourceRow | undefined => {
+    if (!worker) return undefined;
+    const row = rowFor(index, t, worker.hold);
+    // The deterministic material lot needs at least seven units for N > F > H > 0 and a lock.
+    return t.id.toLowerCase() === "labor_building_materials" && row?.veins === -2 && row.units < 7
+      ? { ...row, units: 0, reason: "NONE" } : row;
+  };
+  const noneHere = (t: HwTaskInfo) => reasonId(rowOf(t)) === "NONE";
+  const task = worker ? visible.find((t) => t.id === taskId) ?? defaultTask(visible, (t) => taskLocked(t, worker), noneHere) : undefined;
+  // F40 etapa 18 (D469): "nothing to fish in The Pale" is not said beside an open source of
+  // the same trade; the sentence then names the work.
+  const siblingOpen = !!task && visible.some((t) => t.id !== task.id && !noneHere(t));
+  const loaded = sources != null;
+  const workerHold = worker?.hold || "";
+
+  const paleRouteTask = (id: string) =>
+    workerHold.toLowerCase() === "the pale" && ["fish_river", "fish_cold", "corundum"].includes(id.toLowerCase());
+  const routeTaskId = task && paleRouteTask(task.id) ? task.id : "";
+  const [paleQuote, setPaleQuote] = useState<HwOutcome | null>(null);
+  const quoteSlot = worker?.slot ?? -1;
+  const canQuote = !!routeTaskId && !!worker?.canIssue && !!task && !taskLocked(task, worker);
+  useEffect(() => {
+    setPaleQuote(null);
+    if (!canQuote) return;
+    let token = "";
+    const request = () => {
+      token = "pr" + (++quoteSequence);
+      setPaleQuote(null);
+      HostBridge.issueContract(quoteSlot, "quote:pale:" + routeTaskId + ":" + token);
+    };
+    const receive = (event: Event) => {
+      const quote = (event as CustomEvent<HwOutcome>).detail;
+      if (!quote || quote.slot !== quoteSlot) return;
+      const [replyToken, replyTask] = (quote.arg ?? "").split("|");
+      if (quote.action.toLowerCase() === "paleroutequote" && replyToken === token && replyTask === routeTaskId) {
+        setPaleQuote(quote);
+      } else if (quote.action.toLowerCase() === "issue" && quote.code === "NO_DESTINATION" && quote.arg === "quote_changed") {
+        request();
+      }
+    };
+    window.addEventListener(HW_OUTCOME_EVENT, receive);
+    request();
+    return () => window.removeEventListener(HW_OUTCOME_EVENT, receive);
+  }, [routeTaskId, quoteSlot, canQuote, worker?.tier, worker?.name, sources]);
   if (!worker) {
     return (
       <div className="hw-view">
@@ -128,48 +188,56 @@ export function ContractsView({ config, worker, sources, miningQuotes, sendOrder
     );
   }
 
-  // F40 etapa 17 (D460): one node per task name in the worker's hold; the regional task
-  // takes the place of the Whiterun one of the same name.
-  // F40 etapa 19 (D474): and only the tasks the hold has a source of; the others leave the page.
-  const visible: HwTaskInfo[] = visibleTasks(config.tasks, worker).filter((t) => offeredInHold(t, worker.hold));
-  const tierHold = worker.hold || sources?.hold || "";
-  const bandList = tierBands(visibleTasks(config.tasks, worker), worker.hold);
-  // F3/F4 (etapa 10): ids matched without case; the hold is the worker's own, the source list's
-  // only where the worker list has none (it said "THE HOLD" for Una and Aslaug before).
-  const index = sourceIndex(sources?.sources);
-  const rowOf = (t: HwTaskInfo): HwSourceRow | undefined => {
-    const row = rowFor(index, t, worker.hold);
-    // The deterministic material lot needs at least seven units for N > F > H > 0 and a lock.
-    return t.id.toLowerCase() === "labor_building_materials" && row?.veins === -2 && row.units < 7
-      ? { ...row, units: 0, reason: "NONE" } : row;
-  };
-  const noneHere = (t: HwTaskInfo) => reasonId(rowOf(t)) === "NONE";
-  const task: HwTaskInfo | undefined =
-    visible.find((t) => t.id === taskId) ?? defaultTask(visible, (t) => taskLocked(t, worker), noneHere);
-  // F40 etapa 18 (D469): "nothing to fish in The Pale" is not said beside an open source of
-  // the same trade; the sentence then names the work.
-  const siblingOpen = !!task && visible.some((t) => t.id !== task.id && !noneHere(t));
-  const loaded = sources != null;
   const hold = worker.hold || sources?.hold || "";
-
+  const tierHold = hold;
+  const bandList = tierBands(visibleTasks(config.tasks, worker), worker.hold);
   const workerRank = tierRank(worker.tier);
   // Fase 26: hours and units of THIS worker's tier, not the base task.
   const tier = tierOf(config.tiers, worker);
-  const mining = task?.profession.toLowerCase() === "miner";
   const versionBlocked = task ? taskUnavailableInVersion(task.id, hold) : false;
-  const sourceQuoted = !versionBlocked && (mining || (worker.hold?.toLowerCase() === "the pale" && task?.id.toLowerCase() !== "labor_firewood"));
-  const miningRow = miningQuotes?.hold.toLowerCase() === hold.toLowerCase()
-    ? miningQuotes.quotes.find(q => q.taskId.toLowerCase() === task?.id.toLowerCase()) : undefined;
-  const miningQuote = task && sourceQuoted ? miningQuoteFor(task, tier, miningRow) : null;
-  const [unitsMin, unitsMax] = miningQuote?.units ?? (task ? batchRangeFor(task, tier) : [0, 0]);
-  const priceText = task ? sourceQuoted ? miningQuote ? quoteCostText(miningQuote.cost) : ""
-    : contractText(task) : "";
-  const guardedPriceText = task ? sourceQuoted ? miningQuote && config.guardFee ? quoteCostText(miningQuote.cost, config.guardFee) : ""
-    : guardedContractText(task, config.guardFee) : "";
-  const duration = (t: HwTaskInfo) => durationText(t, tier, firewoodQuote ?? undefined);
+  const selectedPaleQuote = paleQuote?.slot === quoteSlot && paleQuote?.arg.split("|")[1] === routeTaskId ? paleQuote : null;
+  const paleReady = selectedPaleQuote?.code.toUpperCase() === "READY" &&
+    Number.isFinite(selectedPaleQuote.number) && selectedPaleQuote.number > 0;
   const firewoodText = firewoodQuoteText(firewoodQuote);
-  const firewoodBlocked = task?.id.toLowerCase() === "labor_firewood" &&
-    !firewoodRouteReady(firewoodQuote);
+  const offerFor = (t: HwTaskInfo) => {
+    const id = t.id.toLowerCase();
+    const wood = id === "labor_firewood";
+    const pale = paleRouteTask(id);
+    const sourceQuoted = t.profession.toLowerCase() === "miner" || (hold.toLowerCase() === "the pale" && !wood);
+    const row = rowOf(t);
+    const miningRow = miningQuotes?.hold.toLowerCase() === hold.toLowerCase()
+      ? miningQuotes.quotes.find(q => q.taskId.toLowerCase() === id) : undefined;
+    const quote = sourceQuoted ? miningQuoteFor(t, tier, miningRow) : null;
+    const source = sourceTag(row, taskLocked(t, worker), loaded);
+    let tag = wood ? firewoodTag(source, firewoodQuote) : source;
+    const routePending = pale && (t.id !== routeTaskId || !paleReady);
+    if (tag?.tone === "open" && (routePending || (sourceQuoted && !quote))) {
+      const refused = pale && t.id === routeTaskId && selectedPaleQuote;
+      tag = refused && !paleReady ? { label: "Route unavailable", tone: "none" }
+        : { label: "Quote pending", tone: "unknown" };
+    }
+    const routeBlocked = (wood && !firewoodRouteReady(firewoodQuote)) || routePending || (sourceQuoted && !quote);
+    const refused = ["NOT_READY", "UNREACHABLE", "COLD_UNRESOLVED", "DEPLETED", "NONE", "UNCONFIRMED"].includes(reasonId(row));
+    const price = routeBlocked || refused || taskLocked(t, worker) ? ""
+      : sourceQuoted && quote ? quoteCostText(quote.cost) : contractText(t);
+    const guarded = !price || !config.guardFee ? ""
+      : sourceQuoted && quote ? quoteCostText(quote.cost, config.guardFee) : guardedContractText(t, config.guardFee);
+    let time = durationText(t, tier, firewoodQuote ?? undefined);
+    if (pale) {
+      if (t.id !== routeTaskId) time = "Select for a route quote";
+      else if (!canQuote) time = worker.canIssue ? "Not quoted" : "Under contract";
+      else if (paleReady) time = `~${Math.ceil(selectedPaleQuote.number / 60)} h`;
+      else time = selectedPaleQuote ? "Route unavailable" : "Quote pending";
+    }
+    const units = quote?.units ?? (!sourceQuoted ? batchRangeFor(t, tier) : null);
+    return { tag, routeBlocked, refused, price, guarded, time, units, quote };
+  };
+  const selectedOffer = task ? offerFor(task) : null;
+  const guardBlock = task ? guardBlockText(followers, worker.profession, task.id) : "";
+  const guardQuote = selectedOffer?.guarded;
+  const guardStatus = guardBlock || (!followers ? "Waiting for bodyguard availability."
+      : !guardQuote ? "No bodyguard quote." : "");
+  const firewoodBlocked = task?.id.toLowerCase() === "labor_firewood" && !firewoodRouteReady(firewoodQuote);
 
   return (
     <div className="hw-view">
@@ -195,7 +263,7 @@ export function ContractsView({ config, worker, sources, miningQuotes, sendOrder
         </div>
       )}
 
-      {task && (
+      {task && selectedOffer && (
         <div className="hw-contract-layout">
           <section className="hw-card hw-contract-choices">
             <h2 className="hw-card-title">Work by tier</h2>
@@ -217,20 +285,21 @@ export function ContractsView({ config, worker, sources, miningQuotes, sendOrder
                       {tasks.map((t) => {
                         const unavailable = taskUnavailableInVersion(t.id, hold);
                         const locked = unavailable || taskLocked(t, worker);
-                        const source = sourceTag(rowOf(t), locked, loaded);
-                        const tag = unavailable ? { label: "Not available in this version", tone: "muted", hint: "" }
-                          : t.id.toLowerCase() === "labor_firewood" ? firewoodTag(source, firewoodQuote) : source;
+                        const offer = offerFor(t);
+                        const tag = unavailable ? { label: "Not available in this version", tone: "muted", hint: "" } : offer.tag;
                         return (
                           <button
                             key={t.id}
                             className={["hw-node", task.id === t.id ? "is-selected" : "", locked ? "is-locked" : ""].join(" ")}
-                            onClick={() => setTaskId(t.id)}
+                            onClick={() => openOn(t.id)}
                             aria-pressed={task.id === t.id}
                           >
                             <ContractImage id={t.id} />
                             <span className="hw-node-name">{t.label}</span>
                             <span className="hw-node-meta">
-                              {!unavailable && <span className="hw-node-hours">{duration(t)}</span>}
+                              {!unavailable && <span className="hw-node-hours">{offer.time}</span>}
+                              {!unavailable && paleRouteTask(t.id) && t.id === routeTaskId && paleReady &&
+                                <span className="hw-node-hours">Work + travel</span>}
                               {tag && (
                                 <span className={`hw-tag hw-tag-${tag.tone}`} title={tag.hint}>
                                   {tag.label}
@@ -238,6 +307,7 @@ export function ContractsView({ config, worker, sources, miningQuotes, sendOrder
                               )}
                             </span>
                             {tag?.hint && <span className="hw-node-hint">{tag.hint}</span>}
+                            {!unavailable && offer.price && <span className="hw-node-hint">{offer.price}</span>}
                           </button>
                         );
                       })}
@@ -262,31 +332,29 @@ export function ContractsView({ config, worker, sources, miningQuotes, sendOrder
               Tier {TIER_NUMERALS[tierRank(task.minTier)] ?? "?"} - {task.minTierLabel} work
             </span>
             {!versionBlocked && <>
-            <SourceLine row={rowOf(task)} hold={hold} locked={taskLocked(task, worker)} loaded={loaded} profession={worker.profession}
-              taskLabel={siblingOpen ? task.label : ""}
-              firewoodQuote={task.id.toLowerCase() === "labor_firewood" ? firewoodQuote : undefined} />
+            <SourceLine row={rowOf(task)} hold={hold} tag={selectedOffer.tag} profession={worker.profession}
+              taskLabel={siblingOpen ? task.label : ""} suppressText={firewoodBlocked} />
             <div className="hw-contract-time">
-              <strong>{task.id.toLowerCase() === "labor_firewood" ? (firewoodQuote ? firewoodText.total : FIREWOOD_PENDING_TEXT) : duration(task)}</strong>
+              <strong>{task.id.toLowerCase() === "labor_firewood" ? (firewoodQuote ? firewoodText.total : FIREWOOD_PENDING_TEXT) : selectedOffer.time}</strong>
               {task.id.toLowerCase() === "labor_firewood" && firewoodText.split && <span>{firewoodText.split}</span>}
               {task.id.toLowerCase() === "herb_common" && <span>+ travel</span>}
             </div>
-            <p className="hw-muted hw-clock-note">{task.id.toLowerCase() === "herb_common" ? "Work time in game" : task.id.toLowerCase() === "labor_firewood" ? "Total time in game, travel included" : "Contract duration in game"}</p>
+            {((task.id.toLowerCase() === "labor_firewood" && firewoodRouteReady(firewoodQuote)) || (routeTaskId && paleReady)) &&
+              <p className="hw-muted hw-clock-note">Total time includes work and travel.</p>}
             <div className="hw-detail-figures">
-              <Figure value={mining && !miningQuote ? "Unavailable" : `${unitsMin}-${unitsMax}`} label={task.id.toLowerCase() === "labor_firewood" ? "Expected units" : "Units"} />
+              <Figure value={selectedOffer.units ? selectedOffer.units.join("-") : "Unavailable"} label="Expected units" />
               <Figure value={`${Math.round(task.incidentChance * 100)}%`} label="Incident" />
               <Figure value={goldWhole(task.basePricePerUnit)} label="Gold a unit" />
             </div>
-            {priceText && <p className="hw-detail-line hw-contract-cost">{priceText}</p>}
-            {guardedPriceText && (
-              <p className="hw-detail-line hw-contract-cost">{guardedPriceText}</p>
-            )}
+            {selectedOffer.price && <p className="hw-detail-line hw-contract-cost">{selectedOffer.price}</p>}
+            {guardQuote && !guardStatus && <p className="hw-detail-line hw-contract-cost">
+              {config.guardFee?.rate === 0 && config.guardFee.min === 0 ? "Bodyguard included at no extra charge." : guardQuote}
+            </p>}
+            {guardStatus && <p className="hw-muted">{guardStatus}</p>}
             {/* F40 etapa 18 (D469): no "Refresh Contracts" - the panel has no such control. Without a
                 quote, an available source says the quote has not come; any other tag speaks for itself. */}
-            {sourceQuoted && (miningQuote
-              ? <p className="hw-muted">Quote for one eligible source. Availability is checked again before charging.</p>
-              : sourceTag(rowOf(task), taskLocked(task, worker), loaded)?.label === "Available"
-                ? <p className="hw-muted">No quote for this source yet - no contract can be issued until it arrives.</p>
-                : null)}
+            {selectedOffer.quote && selectedOffer.price &&
+              <p className="hw-muted">Quote for one eligible source. Availability is checked again before charging.</p>}
             {(task.ingredientCostPerUnit ?? 0) > 0 && (
               <p className="hw-detail-line">Ingredients: {goldWhole(task.ingredientCostPerUnit ?? 0)} gold a unit, at cost, in the price.</p>
             )}
@@ -316,10 +384,17 @@ export function ContractsView({ config, worker, sources, miningQuotes, sendOrder
               row={rowOf(task)}
               occupiedConfirm={occupiedConfirm}
               setOccupiedConfirm={setOccupiedConfirm}
-              sendOrder={sendOrder}
-              routeBlocked={firewoodBlocked || (sourceQuoted && !miningQuote)}
+              sendOrder={(...order) => {
+                // Issuing rebuilds the page: it comes back on this task.
+                openOn(task.id);
+                sendOrder(...order);
+              }}
+              routeBlocked={selectedOffer.routeBlocked}
+              sourceRefused={selectedOffer.refused}
+              issuing={issuing}
+              paleToken={paleReady ? selectedPaleQuote.arg.split("|")[0] : ""}
               firewoodToken={firewoodQuote?.arg.split("|")[4] ?? ""}
-              guardBlock={guardBlockText(followers, worker.profession, task.id)}
+              guardBlock={guardStatus}
             />
             </div>
           </section>
@@ -341,17 +416,13 @@ function Figure({ value, label }: { value: string; label: string }) {
 function SourceLine(props: {
   row: HwSourceRow | undefined;
   hold: string;
-  locked: boolean;
-  loaded: boolean;
+  tag: { label: string; tone: SourceTone } | null;
   profession: string;
   taskLabel?: string;
-  firewoodQuote?: HwOutcome | null;
+  suppressText: boolean;
 }) {
-  const { row, hold, locked, loaded, profession, taskLabel, firewoodQuote } = props;
-  // F40 etapa 17 (D461): a firewood quote that refuses wins over the source's "Available".
-  const blocked = firewoodQuote != null && !firewoodRouteReady(firewoodQuote);
-  const tag = firewoodQuote !== undefined ? firewoodTag(sourceTag(row, locked, loaded), firewoodQuote) : sourceTag(row, locked, loaded);
-  const text = blocked && !locked ? "" : sourceText(row, hold, profession, taskLabel ?? "");
+  const { row, hold, tag, profession, taskLabel, suppressText } = props;
+  const text = suppressText ? "" : sourceText(row, hold, profession, taskLabel ?? "");
   if (!tag && !text) return null;
   return (
     <p className="hw-source-line">
@@ -370,30 +441,22 @@ function IssueButton(props: {
   sendOrder: SendOrder;
   guardBlock: string;
   routeBlocked: boolean;
+  sourceRefused: boolean;
+  issuing: boolean;
   firewoodToken: string;
+  paleToken: string;
 }) {
   const { task, worker, row, occupiedConfirm, setOccupiedConfirm, sendOrder, guardBlock } = props;
-  // F40 etapa 14 (D449): after a click the button stays off until the worker's
-  // state changes (the contract started) or 10 s pass (a refusal, said by the outcome).
-  const [sentKey, setSentKey] = useState("");
-  const liveKey = `${worker.slot}|${task.id}|${worker.state}|${worker.canIssue ? 1 : 0}`;
-  useEffect(() => {
-    if (!sentKey) return;
-    const timer = setTimeout(() => setSentKey(""), 10000);
-    return () => clearTimeout(timer);
-  }, [sentKey]);
-  const sent = sentKey !== "" && sentKey === liveKey;
+  const sent = props.issuing;
   if (taskUnavailableInVersion(task.id)) {
     return <div className="hw-why">
       <p>Not available in this version</p>
       <button className="hw-button hw-button-wide" disabled>Issue contract</button>
     </div>;
   }
-  const issueTask = task.id.toLowerCase() === "labor_firewood"
+  let issueTask = task.id.toLowerCase() === "labor_firewood"
     ? `${task.id}:quote:${props.firewoodToken}` : task.id;
-  if (props.routeBlocked) {
-    return <button className="hw-button hw-button-wide" disabled>Issue contract</button>;
-  }
+  if (props.paleToken) issueTask = task.id + ":pale:" + props.paleToken;
   if (taskLocked(task, worker)) {
     // Not hidden and not silent: the task stays with the tier it needs.
     return (
@@ -429,6 +492,9 @@ function IssueButton(props: {
       </div>
     );
   }
+  if (props.routeBlocked || props.sourceRefused || sent) {
+    return <button className="hw-button hw-button-wide" disabled>{sent ? "Issuing..." : "Issue contract"}</button>;
+  }
   const occupied = reasonId(row) === "OCCUPIED";
   const site = row?.veins === -2 ? "The grounds are" : "The mines are";
   if (occupied && occupiedConfirm !== task.id) {
@@ -451,6 +517,7 @@ function IssueButton(props: {
             onClick={() => {
               sendOrder(`Occupied contract: ${task.label} for ${worker.name}.`, () =>
                 HostBridge.issueOccupiedContract(worker.slot, issueTask),
+                { action: "issue", worker },
               );
               setOccupiedConfirm(null);
             }}
@@ -470,8 +537,7 @@ function IssueButton(props: {
         className="hw-button is-primary hw-button-wide"
         disabled={sent}
         onClick={() => {
-          setSentKey(liveKey);
-          sendOrder(`Contract: ${task.label} for ${worker.name}.`, () => HostBridge.issueContract(worker.slot, issueTask));
+          sendOrder(`Contract: ${task.label} for ${worker.name}.`, () => HostBridge.issueContract(worker.slot, issueTask), { action: "issue", worker });
         }}
       >
         {sent ? "Issuing..." : "Issue contract"}
@@ -481,8 +547,7 @@ function IssueButton(props: {
         disabled={guardBlock !== "" || sent}
         title={guardBlock || "A bodyguard walks with the worker: a fee on top of the price, and a fifth of the risk of death."}
         onClick={() => {
-          setSentKey(liveKey);
-          sendOrder(`Contract with a bodyguard: ${task.label} for ${worker.name}.`, () => HostBridge.issueContract(worker.slot, task.id, true));
+          sendOrder(`Contract with a bodyguard: ${task.label} for ${worker.name}.`, () => HostBridge.issueContract(worker.slot, issueTask, true), { action: "issue", worker });
         }}
       >
         With bodyguard

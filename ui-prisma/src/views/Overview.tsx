@@ -24,7 +24,7 @@ export function Overview({ config, workers, history, onOpenWorker }: Props) {
     <div className="hw-view">
       <section className="hw-figures">
         <Figure value={history ? gold(history.goldSpent) : "-"} label="Gold spent on contracts" unit="" />
-        <Figure value={history ? gold(history.valueDelivered) : "-"} label="Goods collected (value)" unit="counted when collected, at each task's reference price" accent />
+        <Figure value={history ? `${gold(history.valueDelivered)} gold` : "-"} label="Value collected" unit="at each task's reference price" accent />
         <Figure
           value={history ? String(history.active) : "-"}
           label="Contracts under way"

@@ -361,6 +361,7 @@ Function _ExpireIfLapsed(string asHold, string asSourceId, string asResourceType
         Int had = StorageUtil.GetIntValue(player, _UsedKey(asSourceId, asResourceType), 0)
         StorageUtil.UnsetIntValue(player, _UsedKey(asSourceId, asResourceType))
         StorageUtil.UnsetFloatValue(player, touchKey)
+        _ForgetLosses(asHold, asSourceId, asResourceType)
         Debug.Trace("WOSK_Depletion: memory of " + asResourceType + " at source " + asSourceId + " lapsed (touched day " + touch + ", now " + now + \
                     ", window " + window + "h) - " + had + " used-vein count forgotten")
     endIf
@@ -571,6 +572,8 @@ EndFunction
 ; Takes aiVeins from the source for a contract being issued.
 Function Reserve(string asHold, string asSourceId, string asResourceType, Int aiVeins) global
     Int used = UsedVeins(asHold, asSourceId, asResourceType)
+    ; Before the count moves: only what older contracts used can be adopted.
+    _SeedAdoption(asSourceId, asResourceType, used)
     StorageUtil.SetIntValue(Game.GetPlayer(), _UsedKey(asSourceId, asResourceType), used + aiVeins)
     _Touch(asHold, asSourceId, asResourceType)
     Debug.Trace("WOSK_Depletion: reserved " + aiVeins + " vein(s) of " + asResourceType + " at " + asSourceId + \
@@ -898,18 +901,132 @@ EndFunction
 ; The world follows the memory
 ; ---------------------------------------------------------------------------
 
-; Depletes veins of the type, in JSON order, until as many read depleted as the
-; memory says are used. Never restores one: the game's respawn does that. A vein
-; that does not resolve (unloaded and never changed) is skipped - it is caught
-; up when the player loads its cell (SyncHold).
+; Veins reserved by contracts whose work at the site is not over yet: still in
+; the rock, though the memory already counts them as used. The mark of the closed
+; work is WOSK_VeinShare, on the worker. Read from the workers themselves, so a
+; contract issued by an older version counts the same.
+Int Function OpenReservations(string asSourceId, string asResourceType) global
+    Quest pool = Game.GetFormFromFile(0x00000801, "HonestWork.esp") as Quest
+    if !pool
+        return 0
+    endIf
+    Int open = 0
+    Int n = pool.GetNumAliases()
+    Int i = 0
+    while i < n
+        ReferenceAlias slot = pool.GetAlias(i) as ReferenceAlias
+        Actor worker = None
+        if slot
+            worker = slot.GetActorReference()
+        endIf
+        if worker && !StorageUtil.HasFloatValue(worker, "WOSK_VeinShare")
+            Int veins = StorageUtil.GetIntValue(worker, "WOSK_ContractVeins", -1)
+            if veins > 0 && StorageUtil.GetStringValue(worker, "WOSK_ContractSource", "") == asSourceId && StorageUtil.GetStringValue(worker, "WOSK_ContractResourceType", "") == asResourceType
+                open += veins
+            endIf
+        endIf
+        i += 1
+    endwhile
+    return open
+EndFunction
+
+; Depletes veins of the type until as many are OURS as the memory says are used,
+; less those of the contracts still at work (D503).
+; A vein the player emptied is not one of ours and does not count. Never
+; restores one: the game's respawn does that. A vein that does not resolve
+; (unloaded and never changed) is skipped - it is caught up when the player loads
+; its cell (SyncHold).
 Function SyncVisibleDepletion(string asHold, string asSourceId, string asResourceType) global
     if IsZone(asHold, asSourceId)
         return
     endIf
-    Int used = UsedVeins(asHold, asSourceId, asResourceType)
-    if used <= 0
+    _DryUpTo(asHold, asSourceId, asResourceType, UsedVeins(asHold, asSourceId, asResourceType) - OpenReservations(asSourceId, asResourceType))
+EndFunction
+
+; ---------------------------------------------------------------------------
+; Whose empty vein is it (D495)
+; ---------------------------------------------------------------------------
+
+; On the vein: this mod emptied it, and the part of it the player had already
+; taken by then (0.0 to 1.0).
+string Function KeyOurs() global
+    return "WOSK_VeinOurs"
+EndFunction
+
+string Function KeyOursLoss() global
+    return "WOSK_VeinOursLoss"
+EndFunction
+
+string Function _AdoptKey(string asSourceId, string asResourceType) global
+    return "WOSK_SrcAdopt_" + asSourceId + "|" + asResourceType
+EndFunction
+
+; A save made before the veins were marked has empty ones nobody signed. As many
+; as the memory counted as used at the first reading are taken as ours, once. In
+; doubt the player is not charged for ore this mod took.
+Function _SeedAdoption(string asSourceId, string asResourceType, Int aiUsed) global
+    Actor player = Game.GetPlayer()
+    if !StorageUtil.HasIntValue(player, _AdoptKey(asSourceId, asResourceType))
+        StorageUtil.SetIntValue(player, _AdoptKey(asSourceId, asResourceType), aiUsed)
+    endIf
+EndFunction
+
+; 1.0 for a full vein, 0.0 for an empty one, the fraction left between the two.
+; ResourceCountCurrent is -1 until the first strike and after every respawn.
+Float Function VeinLeft(Int aiCurrent, Int aiTotal) global
+    if aiCurrent < 0 || (aiTotal > 0 && aiCurrent >= aiTotal)
+        return 1.0
+    endIf
+    if aiCurrent == 0 || aiTotal <= 0
+        return 0.0
+    endIf
+    return (aiCurrent as Float) / (aiTotal as Float)
+EndFunction
+
+; What the player took from the source, in veins. A vein that does not resolve
+; counts as full. A marked vein that has ore again has respawned: the mark goes.
+Float Function PlayerLoss(string asHold, string asSourceId, string asResourceType) global
+    Actor player = Game.GetPlayer()
+    _SeedAdoption(asSourceId, asResourceType, UsedVeins(asHold, asSourceId, asResourceType))
+    string adoptKey = _AdoptKey(asSourceId, asResourceType)
+    Int adopt = StorageUtil.GetIntValue(player, adoptKey, 0)
+    Int unresolved = 0
+    Float loss = 0.0
+    Int n = WOSK_Registry.CountHoldSourceVeins(asHold, asSourceId, asResourceType)
+    Int i = 0
+    while i < n
+        MineOreScript ore = ResolveFormRef(WOSK_Registry.GetHoldSourceVein(asHold, asSourceId, asResourceType, i, "")) as MineOreScript
+        if !ore
+            unresolved += 1
+        elseIf ore.ResourceCountCurrent != 0
+            StorageUtil.UnsetIntValue(ore, KeyOurs())
+            StorageUtil.UnsetFloatValue(ore, KeyOursLoss())
+            loss += 1.0 - VeinLeft(ore.ResourceCountCurrent, ore.ResourceCountTotal)
+        elseIf StorageUtil.GetIntValue(ore, KeyOurs(), 0) == 1
+            loss += StorageUtil.GetFloatValue(ore, KeyOursLoss(), 0.0)
+        elseIf adopt > 0
+            StorageUtil.SetIntValue(ore, KeyOurs(), 1)
+            adopt -= 1
+        else
+            loss += 1.0
+        endIf
+        i += 1
+    endwhile
+    if unresolved == 0
+        adopt = 0
+    endIf
+    StorageUtil.SetIntValue(player, adoptKey, adopt)
+    return loss
+EndFunction
+
+; Empties veins until aiTarget of them are ours: the full ones first, in JSON
+; order, then those the player had started, whose missing part is written down.
+Function _DryUpTo(string asHold, string asSourceId, string asResourceType, Int aiTarget) global
+    if aiTarget <= 0
         return
     endIf
+    ; Marks what respawned and what an older save emptied, before counting.
+    PlayerLoss(asHold, asSourceId, asResourceType)
     Int n = WOSK_Registry.CountHoldSourceVeins(asHold, asSourceId, asResourceType)
     if n > 128
         n = 128
@@ -924,25 +1041,126 @@ Function SyncVisibleDepletion(string asHold, string asSourceId, string asResourc
         veins[i] = ore
         if !ore
             unresolved += 1
-        elseIf ore.ResourceCountCurrent == 0
+        elseIf ore.ResourceCountCurrent == 0 && StorageUtil.GetIntValue(ore, KeyOurs(), 0) == 1
             depleted += 1
         endIf
         i += 1
     endwhile
     Int before = depleted
-    i = 0
-    while i < n && depleted < used
-        MineOreScript ore = veins[i] as MineOreScript
-        if ore && ore.ResourceCountCurrent != 0
-            ore.depleteOreDueToFailure()
-            depleted += 1
+    Int pass = 0
+    while pass < 2
+        i = 0
+        while i < n && depleted < aiTarget
+            MineOreScript ore = veins[i] as MineOreScript
+            if ore && ore.ResourceCountCurrent != 0
+                Float left = VeinLeft(ore.ResourceCountCurrent, ore.ResourceCountTotal)
+                if pass == 1 || left >= 1.0
+                    StorageUtil.SetIntValue(ore, KeyOurs(), 1)
+                    StorageUtil.SetFloatValue(ore, KeyOursLoss(), 1.0 - left)
+                    ore.depleteOreDueToFailure()
+                    depleted += 1
+                endIf
+            endIf
+            i += 1
+        endwhile
+        pass += 1
+    endwhile
+    if depleted != before || unresolved > 0
+        Debug.Trace("WOSK_Depletion: sync " + asResourceType + " at " + asSourceId + " - target " + aiTarget + ", ours before " + \
+                    before + ", depleted now " + (depleted - before) + ", unresolved " + unresolved + " of " + n)
+    endIf
+EndFunction
+
+; Lowers the written losses by afAmount: that part was just settled by a
+; contract that brought less, and must not lower the next one too.
+Function _AbsorbLosses(string asHold, string asSourceId, string asResourceType, Float afAmount) global
+    Int n = WOSK_Registry.CountHoldSourceVeins(asHold, asSourceId, asResourceType)
+    Int i = 0
+    while i < n && afAmount > 0.001
+        Form ore = ResolveFormRef(WOSK_Registry.GetHoldSourceVein(asHold, asSourceId, asResourceType, i, ""))
+        if ore && StorageUtil.GetIntValue(ore, KeyOurs(), 0) == 1
+            Float loss = StorageUtil.GetFloatValue(ore, KeyOursLoss(), 0.0)
+            if loss > afAmount
+                StorageUtil.SetFloatValue(ore, KeyOursLoss(), loss - afAmount)
+                afAmount = 0.0
+            elseIf loss > 0.0
+                StorageUtil.UnsetFloatValue(ore, KeyOursLoss())
+                afAmount -= loss
+            endIf
         endIf
         i += 1
     endwhile
-    if depleted != before || unresolved > 0
-        Debug.Trace("WOSK_Depletion: sync " + asResourceType + " at " + asSourceId + " - used " + used + ", read depleted " + \
-                    before + ", depleted now " + (depleted - before) + ", unresolved " + unresolved + " of " + n)
+EndFunction
+
+; The memory of the source lapsed: it is whole again, and so are the losses
+; written on the veins. The marks stay - a vein that did not respawn is still
+; one this mod emptied.
+Function _ForgetLosses(string asHold, string asSourceId, string asResourceType) global
+    Int n = WOSK_Registry.CountHoldSourceVeins(asHold, asSourceId, asResourceType)
+    Int i = 0
+    while i < n
+        Form ore = ResolveFormRef(WOSK_Registry.GetHoldSourceVein(asHold, asSourceId, asResourceType, i, ""))
+        if ore
+            StorageUtil.UnsetFloatValue(ore, KeyOursLoss())
+        endIf
+        i += 1
+    endwhile
+EndFunction
+
+; How much of the reservation the source can still give, in veins: what the
+; player took counts only when the other free veins do not cover it.
+Float Function EffectiveVeins(Int aiCapacity, Float afPlayerLoss, Int aiUsed, Int aiReserved) global
+    if aiReserved <= 0 || aiCapacity <= 0
+        return aiReserved as Float
     endIf
+    Int others = aiUsed - aiReserved
+    if others < 0
+        others = 0
+    endIf
+    Float available = (aiCapacity - others) as Float - afPlayerLoss
+    if available < 0.001
+        return 0.0
+    endIf
+    if available > aiReserved as Float - 0.001
+        return aiReserved as Float
+    endIf
+    return available
+EndFunction
+
+; Slots of the memory an effective amount takes: a started vein is a whole slot.
+Int Function KeptVeins(Float afEffective) global
+    if afEffective <= 0.001
+        return 0
+    endIf
+    return Math.Ceiling(afEffective - 0.001)
+EndFunction
+
+; The work at the site is over: counts what the veins still had, empties the
+; reserved ones and gives back the slots nothing came out of. Returns the
+; reservation in veins of ore actually there. One call per contract (the caller
+; keeps the mark).
+Float Function CloseWork(string asHold, string asSourceId, string asResourceType, Int aiReserved) global
+    if aiReserved <= 0 || IsZone(asHold, asSourceId)
+        return aiReserved as Float
+    endIf
+    Int used = UsedVeins(asHold, asSourceId, asResourceType)
+    Int capacity = WOSK_Registry.CountHoldSourceVeins(asHold, asSourceId, asResourceType)
+    Float loss = PlayerLoss(asHold, asSourceId, asResourceType)
+    Float effective = EffectiveVeins(capacity, loss, used, aiReserved)
+    Int kept = KeptVeins(effective)
+    ; The caller has marked this contract as closed: only the others are open.
+    Int target = used - OpenReservations(asSourceId, asResourceType)
+    if target < aiReserved
+        target = aiReserved
+    endIf
+    _DryUpTo(asHold, asSourceId, asResourceType, target)
+    if effective < aiReserved as Float
+        _AbsorbLosses(asHold, asSourceId, asResourceType, (kept as Float) - effective)
+        Settle(asHold, asSourceId, asResourceType, aiReserved, kept)
+    endIf
+    Debug.Trace("WOSK_Depletion: work closed " + asResourceType + " at " + asSourceId + " - veins " + capacity + ", used " + used + ", reserved " + aiReserved + \
+                ", player took " + loss + ", effective " + effective + ", kept " + kept)
+    return effective
 EndFunction
 
 ; Every source of every task type in the hold that has used veins. Called on
